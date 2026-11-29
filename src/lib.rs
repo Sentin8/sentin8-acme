@@ -15,7 +15,7 @@
 
 /// ACME protocol handlers (RFC 8555).
 pub mod acme;
-/// Admin UI (RFW) handlers.
+/// Admin UI (SDUI) handlers.
 pub mod admin_ui;
 /// Outbound issuance budget - the flood valve on the upstream CA
 /// (CERTBUDGET-1, acme DESIGN.md §4.2c).

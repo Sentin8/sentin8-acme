@@ -133,7 +133,7 @@ graph TD
   3. **Enroll/operator** - the bearer carries
      `sentin8:acme:clientcert:issue` (the platform vocabulary scope; the
      enroll path provisions any declared workload's initial certificate).
-- **Admin surface** - RFW pages (overview, certificates, settings) plus
+- **Admin surface** - SDUI pages (overview, certificates, settings) plus
   the shared Shield policy-admin API and Policy Studio aliases, all
   Shield-gated.
 
@@ -295,7 +295,7 @@ graph TD
   handshake intermediate for trust-building.
 - **Bounded inventory.** The admin certificates listing returns the
   newest 500 entries (mtime-descending) - the directory is append-only
-  and would otherwise ship megabytes and stall the RFW DataTable. Older
+  and would otherwise ship megabytes and stall the SDUI DataTable. Older
   certificates stay revocable by id.
 - **Boot order matters.** CA → trust store → DB pool + version check →
   bootstrap cert → Shield boot_full → TLS serve. PostgreSQL 18+ is

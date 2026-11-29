@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Acme
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sentin8:Acme Admin UI handlers - RFW definitions.
+//! Sentin8:Acme Admin UI handlers - SDUI definitions.
 //! Served from `GET /v1/admin/ui/{page}`, rendered by Sentin8:Dash at runtime.
 //!
 //! The pages expose the CA hierarchy (Root/Intermediate status), the
@@ -18,16 +18,16 @@ use axum::{
     http::HeaderMap,
     Json,
 };
-use sentin8::rfw::page::{AdminPage, AdminUiAction, AdminUiActionType};
-use sentin8::rfw::response::AdminUiResponse;
-use sentin8::rfw::widget::{
-    ButtonType, RemoteWidget, TextAlign, WidgetButton, WidgetCard, WidgetDataTable,
+use sentin8::sdui::page::{AdminPage, AdminUiAction, AdminUiActionType};
+use sentin8::sdui::response::AdminUiResponse;
+use sentin8::sdui::widget::{
+    ButtonType, SduiWidget, TextAlign, WidgetButton, WidgetCard, WidgetDataTable,
     WidgetDataTableColumn, WidgetText, WidgetTextType,
 };
 
 use crate::state::AppState;
 
-/// `GET /v1/admin/ui/{*page}` - returns the RFW page definition as JSON.
+/// `GET /v1/admin/ui/{*page}` - returns the SDUI page definition as JSON.
 ///
 /// Pages:
 ///   - `overview`      - CA hierarchy status, issued-cert count, active order count, proxy mode
@@ -36,9 +36,9 @@ use crate::state::AppState;
 #[utoipa::path(
     get,
     path = "/v1/admin/ui/{page}",
-    params(("page" = String, Path, description = "RFW page name (overview, certificates, settings)")),
+    params(("page" = String, Path, description = "SDUI page name (overview, certificates, settings)")),
     responses(
-        (status = 200, description = "RFW page definition (rendered by Sentin8:Dash)", body = sentin8::rfw::AdminUiResponse),
+        (status = 200, description = "SDUI page definition (rendered by Sentin8:Dash)", body = sentin8::sdui::AdminUiResponse),
         (status = 403, description = "Caller lacks an acme read/admin scope"),
         (status = 404, description = "Unknown page"),
     ),
@@ -131,8 +131,8 @@ pub async fn get_admin_ui(
         // ── Policy Studio - shared page
         // constructors; the guard guarantees `Some` for the unwrap-free
         // dispatch below.
-        p if sentin8::rfw::policy_page("sentin8:acme", p).is_some() => {
-            sentin8::rfw::policy_page("sentin8:acme", p)
+        p if sentin8::sdui::policy_page("sentin8:acme", p).is_some() => {
+            sentin8::sdui::policy_page("sentin8:acme", p)
                 .expect("policy_page checked in guard")
                 .build()
         }
@@ -159,7 +159,7 @@ pub async fn get_admin_ui(
         ("resource" = String, Path, description = "Admin data resource"),
     ),
     responses(
-        (status = 200, description = "The resource's rows for the RFW table", body = sentin8::rfw::policy_pages::AdminDataRows),
+        (status = 200, description = "The resource's rows for the SDUI table", body = sentin8::sdui::policy_pages::AdminDataRows),
         (status = 403, description = "Caller lacks an acme read/admin scope"),
         (status = 404, description = "Unknown resource"),
     ),
@@ -203,13 +203,13 @@ pub async fn get_admin_data(
 /// `POST /v1/admin/certificates/{id}/revoke` - revoke an issued certificate.
 ///
 /// Delegates to the existing `acme::revoke_cert` flow (updates metadata,
-/// publishes CRL). Returns an RFW redirect to the certificates page.
+/// publishes CRL). Returns an SDUI redirect to the certificates page.
 #[utoipa::path(
     post,
     path = "/v1/admin/certificates/{id}/revoke",
     params(("id" = String, Path, description = "Certificate cache id")),
     responses(
-        (status = 200, description = "Certificate revoked (RFW redirect to the certificates page)", body = sentin8::rfw::policy_pages::AdminRedirectAck),
+        (status = 200, description = "Certificate revoked (SDUI redirect to the certificates page)", body = sentin8::sdui::policy_pages::AdminRedirectAck),
         (status = 403, description = "Shield deny"),
         (status = 404, description = "Unknown certificate"),
     ),
@@ -268,7 +268,7 @@ fn list_certificates(state: &AppState) -> Result<Vec<serde_json::Value>, std::io
     }
     // Bounded inventory: the directory is append-only and grows with
     // every ACME order the host ever issued - an unbounded listing ships
-    // megabytes and stalls the RFW DataTable. Return the NEWEST 500
+    // megabytes and stalls the SDUI DataTable. Return the NEWEST 500
     // entries (mtime-descending); older certificates stay revocable by id
     // (the revoke route takes the id directly).
     const INVENTORY_LIMIT: usize = 500;
@@ -333,8 +333,8 @@ fn cols(key: &str, label: &str) -> WidgetDataTableColumn {
 }
 
 #[allow(dead_code)]
-fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -350,8 +350,8 @@ fn table_with_actions(
     columns: Vec<WidgetDataTableColumn>,
     endpoint: &str,
     row_actions: Vec<WidgetButton>,
-) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -373,11 +373,11 @@ fn row_action_post(label: &str, endpoint: &str) -> WidgetButton {
     }
 }
 
-fn card(title: &str, body: &str) -> RemoteWidget {
-    RemoteWidget::Card(WidgetCard {
+fn card(title: &str, body: &str) -> SduiWidget {
+    SduiWidget::Card(WidgetCard {
         title: Some(title.into()),
         subtitle: None,
-        children: vec![RemoteWidget::Text(WidgetText {
+        children: vec![SduiWidget::Text(WidgetText {
             text: body.into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,

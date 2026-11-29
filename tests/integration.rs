@@ -9,7 +9,7 @@
 //! verification (HTTP-01), certificate issuance, local domain short-circuit,
 //! and revocation.
 //!
-//! Story 22.20.6: Tests admin UI RFW endpoints (overview, certificates,
+//! Story 22.20.6: Tests admin UI SDUI endpoints (overview, certificates,
 //! settings) and certificate revocation.
 
 #[cfg(test)]
@@ -681,7 +681,7 @@ mod tests {
     // The admin_ui handlers require an `AppState` which contains a
     // `sqlx::PgPool`. Since we can't create a real pool in unit tests,
     // we test the pure helper functions and the certificate metadata
-    // scanning logic that don't need a pool. The full RFW endpoint
+    // scanning logic that don't need a pool. The full SDUI endpoint
     // round-trip is validated by the e2e-ts suites (see
     // `sentin8/e2e-ts/BACKLOG.md` E2E-UI-13).
 
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn admin_ui_settings_fields() {
         install_provider();
-        // Verify the config fields used by the settings RFW page are accessible
+        // Verify the config fields used by the settings SDUI page are accessible
         let config = mk_config();
         assert_eq!(config.leaf_cert_days, 90);
         assert!(!config.install_trust_store);

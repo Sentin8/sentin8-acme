@@ -17,13 +17,13 @@ use crate::config::AcmeConfig;
 use crate::state::AppState;
 
 /// Build the Axum router: ACME protocol endpoints, CA downloads,
-/// client-cert issuance, Shield policy-admin API, RFW admin UI, health.
+/// client-cert issuance, Shield policy-admin API, SDUI admin UI, health.
 pub fn build_router(state: Arc<AppState>, counter: sentin8::middleware::RequestCounter) -> Router {
     router_with_shed(state, counter, crate::shed::mint_limiter())
 }
 
 /// Build the Axum router (ACME protocol endpoints, CA downloads,
-/// client-cert issuance, Shield policy-admin API, RFW admin UI, health)
+/// client-cert issuance, Shield policy-admin API, SDUI admin UI, health)
 /// with an EXPLICIT mint limiter - production passes a fresh one; tests
 /// inject a pre-loaded limiter to exercise the shed deterministically.
 pub fn router_with_shed(
@@ -60,7 +60,7 @@ pub fn router_with_shed(
         .route("/crl", get(acme::get_crl))
         // ── Client-certificate issuance ──
         .route("/v1/client-cert", post(acme::issue_client_cert))
-        // ── Admin UI (RFW) ──
+        // ── Admin UI (SDUI) ──
         // ── Shield policy-admin API (shared implementation).
         .route(
             "/v1/admin/policy-sets",
@@ -104,7 +104,7 @@ pub fn router_with_shed(
                 .put(sentin8::shield::admin::put_attribute::<std::sync::Arc<AppState>>)
                 .delete(sentin8::shield::admin::delete_attribute::<std::sync::Arc<AppState>>),
         )
-        // ── Policy Studio - RFW renderer aliases (POST-only routes) ──
+        // ── Policy Studio - SDUI renderer aliases (POST-only routes) ──
         .route(
             "/v1/admin/policy-sets",
             post(sentin8::shield::admin::create_policy_set::<std::sync::Arc<AppState>>),
