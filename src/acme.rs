@@ -41,20 +41,23 @@ pub async fn directory_handler(
     State(state): State<Arc<AppState>>,
     request: axum::extract::Request,
 ) -> impl IntoResponse {
-    // Build the base URL from the incoming request's scheme + host header.
-    // This keeps the directory URLs correct regardless of which port or IP
-    // the acme is listening on (auto-scale friendly).
-    let scheme = if request.uri().scheme_str() == Some("https") {
-        "https"
-    } else {
-        "http"
-    };
+    // Build the base URL from the incoming request's host and the transport it
+    // actually arrived on.
+    //
+    // `request.uri().scheme_str()` is ALWAYS None server-side: RFC 7230
+    // origin-form request targets carry a path only, so the scheme is not in
+    // the request line. Reading it made every ACME directory advertise
+    // `http://` URLs while the listener serves TLS only, so an RFC 8555 client
+    // that takes the directory at its word (which is what the spec requires)
+    // sent its next request to a plaintext port and hung until its own
+    // timeout. RFC 8555 §7.1 requires these URLs to be the ones the server
+    // actually answers on.
     let host = request
         .headers()
         .get(axum::http::header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or(&state.issuer);
-    let base = format!("{scheme}://{host}/acme");
+    let base = format!("https://{host}/acme");
     Json(AcmeDirectory {
         new_nonce: format!("{base}/new-nonce"),
         new_account: format!("{base}/new-account"),
