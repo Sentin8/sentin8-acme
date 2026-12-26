@@ -340,7 +340,7 @@ divergence is structurally impossible.
 | `orders/{uuid}.json`, `orders/authz-{uuid}.json` | order/authz/challenge state | service-only |
 | `certificates/{cert-id}/cert.pem`, `key.pem`, `metadata.json` | leaf + key + metadata (`metadata.json` records `pq_mode` and `issuer` - the reuse-before-mint lookup filters on both) | keys 0600 |
 | `upstream/{env}/account.json` | upstream ACME account key + kid (ES256), one directory per issuer environment (CERTENV-1) | 0600 |
-| `.run/bootstrap-enrollment.json.enc` (captain-owned) | sealed enrollment claim | AES-256-GCM sealed, 0600 |
+| `{run_dir}/bootstrap-enrollment.json.enc` (captain-owned) | sealed enrollment claim | AES-256-GCM sealed, 0600 |
 
 **CA families per mode (PQCA-2)**: the `classical` mode mints the ECDSA
 P-256 chain via `rcgen` (the exact chain dev runs today). The PQ families

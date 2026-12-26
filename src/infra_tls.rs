@@ -149,11 +149,9 @@ pub fn offline_config() -> AcmeConfig {
 
 /// Directory holding the infra TLS material (server leaf + control pair).
 /// Lives under the secrets tree next to the m2m identity dir - the same
-/// `.run/secrets` the operator already owns.
+/// `{state_dir}/secrets` the operator already owns.
 fn infra_tls_dir() -> PathBuf {
-    let secrets =
-        std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".to_string());
-    Path::new(&secrets).join("infra-tls")
+    Path::new(&sentin8::config::secrets_dir()).join("infra-tls")
 }
 
 /// The certificate renewal window - re-mint when the leaf expires within
@@ -352,13 +350,7 @@ pub struct EnsureReport {
 /// (`SENTIN8_M2M_CREDENTIALS_DIR`, else `{SENTIN8_SECRETS_DIR}/m2m-
 /// credentials`); the mint writes the same filenames the factory reads.
 fn m2m_identity_dir() -> PathBuf {
-    std::env::var("SENTIN8_M2M_CREDENTIALS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let secrets =
-                std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-            PathBuf::from(secrets).join("m2m-credentials")
-        })
+    PathBuf::from(sentin8::config::m2m_credentials_dir())
 }
 
 /// The infra plane's CA family - the ACTIVE mode's family (PQCLIENT-2:
@@ -438,9 +430,8 @@ fn ensure_client_leaf(
     }
     let family = infra_ca_family(config)?;
     let (cert_pem, key_pem) = family.sign_client_leaf(cn, config.leaf_cert_days)?;
-    // The identity dir may not exist on a fresh tree (`.run` is
-    // gitignored and fully disposable - a wholesale delete must not
-    // break re-materialization).
+    // The identity dir may not exist on a fresh checkout (state is
+    // disposable - a wholesale delete must not break re-materialization).
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     std::fs::write(&cert_path, &cert_pem)
         .map_err(|e| format!("write {}: {e}", cert_path.display()))?;

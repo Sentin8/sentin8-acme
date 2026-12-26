@@ -921,8 +921,11 @@ mod notafter_live {
     // Skipped when the material is absent (CI without a dev tree).
     #[test]
     fn live_leaf_not_after() {
-        let path = "/home/hamid/dev/sentin8.new/.run/secrets/infra-tls/valkey-server.crt";
-        let Ok(pem) = std::fs::read_to_string(path) else {
+        let path = format!(
+            "{}/infra-tls/valkey-server.crt",
+            sentin8::config::secrets_dir()
+        );
+        let Ok(pem) = std::fs::read_to_string(&path) else {
             eprintln!("skipped: {path} absent");
             return;
         };

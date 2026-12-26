@@ -64,7 +64,7 @@ if [[ -f "$TREE_ROOT/.env" ]]; then
     set +a
 fi
 
-SECRETS_DIR="${SENTIN8_SECRETS_DIR:-$TREE_ROOT/.run/secrets}"
+SECRETS_DIR="${SENTIN8_SECRETS_DIR:-${SENTIN8_STATE_DIR:-$HOME/.sentin8}/secrets}"
 ACME_BASE="${SENTIN8_ACME_DATA_DIR:-${SENTIN8_STATE_DIR:-/var/lib/sentin8}/tls}"
 PQ_MODE="${SENTIN8_TLS_PQ_MODE:-exclusive}"
 case "$PQ_MODE" in
