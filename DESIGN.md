@@ -666,7 +666,7 @@ Rules:
   chains are disjoint.
 - **Internal orders** are signed directly by the Intermediate CA at
   finalize, after their HTTP-01 challenge short-circuits to `valid`.
-- **Fleet ownership of the name is a precondition (SNIGATE-1).** A local
+- **Fleet ownership of the name is a precondition.** A local
   order is issued only for a name the fleet has CLAIMED: a hostname inside
   the configured `SENTIN8_DOMAIN` root (which covers the platform plane
   and every tenant/org/app hostname under it), a built-in local form
@@ -768,14 +768,14 @@ undeclared hostname never reaches a public CA.
 **Reader:** acme boots the map once (`boot_load`, TTL refresh loop) and
 the order path reads the in-memory snapshot - zero I/O per order, zero
 database. The boot path loads it **eagerly** (`ExposureMap::boot_load`
-before the listener arms, CERTENV-2): the previous `boot_load_empty`
+before the listener arms): the previous `boot_load_empty`
 bootstrap made the first order after every restart classify every hostname
 as `internal` until the 30 s refresh landed - observed live as a platform-CA
 leaf minted for a hostname already declared `external`. An unreachable
 Valkey still fails open to the empty map (everything internal, the
 fail-safe direction), so boot never blocks on it.
 
-**Second reader - the TLS resolver (CERTENV-2).** `sentin8-tls` does not
+**Second reader - the TLS resolver.** `sentin8-tls` does not
 read this hash directly; it reads the hostname's class off the `Mapping`
 that its `HostContextResolver` already fetches from Sys
 (`GET /v1/resolve/hostname`), which answers `exposure` from its own
@@ -813,7 +813,7 @@ exposure mechanism off.
 | `false` / unset | set | `external` entries relay upstream |
 | `false` / unset | empty | external orders **rejected**, never downgraded |
 
-**Ownership is the second gate on LOCAL issuance (SNIGATE-1).** The
+**Ownership is the second gate on LOCAL issuance.** The
 exposure map answers "may this name be public"; it says nothing about
 whether the fleet owns the name at all. Without an ownership check, a TLS
 client presenting an arbitrary SNI made the resolver mint an order for

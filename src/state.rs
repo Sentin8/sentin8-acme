@@ -45,7 +45,7 @@ pub struct AppState {
     /// into memory. Absent ⇒ internal (platform CA). The order path reads
     /// this snapshot - no DB, no network.
     pub exposure: sentin8::auth::workload_registry::ExposureMap,
-    /// The fleet-ownership oracle (SNIGATE-1, DESIGN §4.1): the Sys owner
+    /// The fleet-ownership oracle (DESIGN §4.1): the Sys owner
     /// API `GET /v1/resolve/hostname` presented with this service's
     /// `{service}-tls` certificate identity (database-free). A local order
     /// is signed only for a name this answers for (or a built-in local
@@ -78,7 +78,7 @@ impl AppState {
         )
     }
 
-    /// Build state over an ALREADY-LOADED exposure map (CERTENV-2).
+    /// Build state over an ALREADY-LOADED exposure map (DESIGN §4.1b).
     ///
     /// The boot path loads the `tls:exposure` hash EAGERLY and hands it in:
     /// the previous `boot_load_empty` bootstrap made the first order after
@@ -140,11 +140,11 @@ impl AppState {
             nonces: RwLock::new(HashMap::new()),
             pool,
             policy,
-            // CERTENV-2: the caller hands in the EAGERLY boot-loaded map
+            // The caller hands in the EAGERLY boot-loaded map
             // (`with_state`); tests use `with_policy_engine`'s empty map,
             // which classifies everything internal (the fail-safe default).
             exposure,
-            // SNIGATE-1: the ownership oracle reuses the database-free
+            // The ownership oracle reuses the database-free
             // host-context resolver (Sys owner API, `sentin8-acme-tls`
             // cert identity). Own cache, tenant-plane TTL.
             hosts: sentin8::tls::context::HostContextResolver::new(

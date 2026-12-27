@@ -1673,7 +1673,7 @@ mod tests {
         });
     }
 
-    /// SNIGATE-1 (DESIGN §4.1 + §4.1b): a LOCAL order for a name the fleet
+    /// DESIGN §4.1 + §4.1b: a LOCAL order for a name the fleet
     /// does not own is refused at new-order with
     /// `urn:ietf:params:acme:error:rejectedIdentifier`. The live incident
     /// was `ramamo.com` on the public :443: an internal classification

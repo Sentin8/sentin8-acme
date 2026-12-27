@@ -310,7 +310,7 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
     )
     .await?;
 
-    // CERTENV-2: load the `tls:exposure` map EAGERLY (fail-open: an
+    // Load the `tls:exposure` map EAGERLY (fail-open: an
     // unreachable Valkey leaves the empty map, which classifies everything
     // internal). Without this the first order after every restart was
     // classified against an empty map and minted a platform-CA leaf for a

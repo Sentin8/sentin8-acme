@@ -334,7 +334,7 @@ pub async fn new_order(
             .into_response();
     }
 
-    // ── Fleet-ownership gate (SNIGATE-1, DESIGN §4.1) ──
+    // ── Fleet-ownership gate (DESIGN §4.1) ──
     // A LOCAL order is signed by the platform CA only for a name the
     // fleet OWNS: a built-in local form, a hostname inside the configured
     // `SENTIN8_DOMAIN` namespace, or a tenant/app hostname the Sys owner
@@ -763,7 +763,7 @@ pub async fn finalize_order(
             .into_response();
     }
 
-    // Fleet-ownership re-check (SNIGATE-1, DESIGN §4.1, defense in depth):
+    // Fleet-ownership re-check (DESIGN §4.1, defense in depth):
     // finalize must never sign for a name the fleet does not own, even if
     // an order record for one exists on disk.
     for ident in &order.identifiers {
@@ -1360,14 +1360,14 @@ pub async fn issue_client_cert(
 /// Loopback, `.localhost`, `.local`, and RFC 1918 literals are always
 /// signed by the platform CA - they cannot be publicly validated, so no
 /// exposure declaration is consulted for them. Delegates to the shared
-/// predicate in `sentin8-config` (SNIGATE-1) so acme and the TLS resolver
+/// predicate in `sentin8-config` so acme and the TLS resolver
 /// cannot drift.
 pub fn is_builtin_local(domain: &str) -> bool {
     sentin8::config::is_builtin_local(domain)
 }
 
 /// Whether the fleet OWNS `hostname` - the precondition for signing a
-/// local order (SNIGATE-1, DESIGN §4.1).
+/// local order (DESIGN §4.1).
 ///
 /// A name is fleet-owned when it is a built-in local form, a hostname
 /// inside the configured `SENTIN8_DOMAIN` namespace (the fleet controls
