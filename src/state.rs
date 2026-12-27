@@ -45,6 +45,12 @@ pub struct AppState {
     /// into memory. Absent ⇒ internal (platform CA). The order path reads
     /// this snapshot - no DB, no network.
     pub exposure: sentin8::auth::workload_registry::ExposureMap,
+    /// The fleet-ownership oracle (SNIGATE-1, DESIGN §4.1): the Sys owner
+    /// API `GET /v1/resolve/hostname` presented with this service's
+    /// `{service}-tls` certificate identity (database-free). A local order
+    /// is signed only for a name this answers for (or a built-in local
+    /// form / a name inside the configured `SENTIN8_DOMAIN` namespace).
+    pub hosts: sentin8::tls::context::HostContextResolver,
 }
 
 impl AppState {
@@ -57,15 +63,36 @@ impl AppState {
     /// and the request path must evaluate THAT instance - a second engine
     /// would hold an empty cache and deny fail-closed (fail-closed is
     /// non-negotiable). `engine` is `None` only for tests (`new`).
-    /// Build state over an EXISTING engine: the boot path loads ONE engine
-    /// and the request path must evaluate THAT instance - a second engine
-    /// would hold an empty cache and deny fail-closed (fail-closed is
-    /// non-negotiable). `engine` is `None` only for tests (`new`).
     pub fn with_policy_engine(
         config: AcmeConfig,
         ca: CaFamily,
         pool: sqlx::PgPool,
         engine: Option<std::sync::Arc<crate::policy::Engine>>,
+    ) -> Self {
+        Self::with_state(
+            config,
+            ca,
+            pool,
+            engine,
+            sentin8::auth::workload_registry::ExposureMap::boot_load_empty("sentin8:acme"),
+        )
+    }
+
+    /// Build state over an ALREADY-LOADED exposure map (CERTENV-2).
+    ///
+    /// The boot path loads the `tls:exposure` hash EAGERLY and hands it in:
+    /// the previous `boot_load_empty` bootstrap made the first order after
+    /// every restart classify every hostname as `internal` (empty map ⇒
+    /// platform CA) until the 30 s refresh landed - observed live as a
+    /// platform-CA leaf minted for a hostname the fleet had already declared
+    /// `external`. An unreachable Valkey still fails open (empty map) inside
+    /// the caller, so boot never blocks on it.
+    pub fn with_state(
+        config: AcmeConfig,
+        ca: CaFamily,
+        pool: sqlx::PgPool,
+        engine: Option<std::sync::Arc<crate::policy::Engine>>,
+        exposure: sentin8::auth::workload_registry::ExposureMap,
     ) -> Self {
         // The issuer base URL is used to build authz, finalize, and cert
         // URLs in account/order responses. It is the DERIVED platform
@@ -113,10 +140,15 @@ impl AppState {
             nonces: RwLock::new(HashMap::new()),
             pool,
             policy,
-            // Fail-open bootstrap: an empty map classifies everything
-            // internal (platform CA) until the TTL refresh loop heals it
-            // - never the other way round (DESIGN §4.1).
-            exposure: sentin8::auth::workload_registry::ExposureMap::boot_load_empty(
+            // CERTENV-2: the caller hands in the EAGERLY boot-loaded map
+            // (`with_state`); tests use `with_policy_engine`'s empty map,
+            // which classifies everything internal (the fail-safe default).
+            exposure,
+            // SNIGATE-1: the ownership oracle reuses the database-free
+            // host-context resolver (Sys owner API, `sentin8-acme-tls`
+            // cert identity). Own cache, tenant-plane TTL.
+            hosts: sentin8::tls::context::HostContextResolver::new(
+                sentin8::tls::MappingCache::new(),
                 "sentin8:acme",
             ),
         }

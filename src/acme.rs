@@ -334,6 +334,30 @@ pub async fn new_order(
             .into_response();
     }
 
+    // ── Fleet-ownership gate (SNIGATE-1, DESIGN §4.1) ──
+    // A LOCAL order is signed by the platform CA only for a name the
+    // fleet OWNS: a built-in local form, a hostname inside the configured
+    // `SENTIN8_DOMAIN` namespace, or a tenant/app hostname the Sys owner
+    // API resolves. An arbitrary external SNI that reached the resolver
+    // must never receive a platform-CA leaf for a domain the fleet does
+    // not control. External orders relay to the upstream CA, which
+    // validates control itself - the gate is local-only.
+    for ident in &req.identifiers {
+        if !is_fleet_owned(&state, &ident.value).await {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "type": "urn:ietf:params:acme:error:rejectedIdentifier",
+                    "detail": format!(
+                        "hostname {} is not owned by this fleet - local orders are limited to fleet hostnames",
+                        ident.value
+                    ),
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let order_id = Uuid::new_v4().to_string();
     let authz_id = Uuid::new_v4().to_string();
     let base = format!("{}/acme", state.issuer);
@@ -737,6 +761,22 @@ pub async fn finalize_order(
             "order is not internal - external hostnames are signed by the upstream relay",
         )
             .into_response();
+    }
+
+    // Fleet-ownership re-check (SNIGATE-1, DESIGN §4.1, defense in depth):
+    // finalize must never sign for a name the fleet does not own, even if
+    // an order record for one exists on disk.
+    for ident in &order.identifiers {
+        if !is_fleet_owned(&state, &ident.value).await {
+            return (
+                StatusCode::FORBIDDEN,
+                format!(
+                    "hostname {} is not owned by this fleet - local orders are limited to fleet hostnames",
+                    ident.value
+                ),
+            )
+                .into_response();
+        }
     }
 
     // Decode the CSR (not used for signing - rcgen generates its own key)
@@ -1319,16 +1359,31 @@ pub async fn issue_client_cert(
 ///
 /// Loopback, `.localhost`, `.local`, and RFC 1918 literals are always
 /// signed by the platform CA - they cannot be publicly validated, so no
-/// exposure declaration is consulted for them.
+/// exposure declaration is consulted for them. Delegates to the shared
+/// predicate in `sentin8-config` (SNIGATE-1) so acme and the TLS resolver
+/// cannot drift.
 pub fn is_builtin_local(domain: &str) -> bool {
-    let d = domain.to_ascii_lowercase();
-    d == "localhost"
-        || d.ends_with(".localhost")
-        || d.ends_with(".local")
-        || d.starts_with("127.")
-        || d.starts_with("192.168.")
-        || d.starts_with("10.")
-        || (16..=31).any(|o| d.starts_with(&format!("172.{o}.")))
+    sentin8::config::is_builtin_local(domain)
+}
+
+/// Whether the fleet OWNS `hostname` - the precondition for signing a
+/// local order (SNIGATE-1, DESIGN §4.1).
+///
+/// A name is fleet-owned when it is a built-in local form, a hostname
+/// inside the configured `SENTIN8_DOMAIN` namespace (the fleet controls
+/// that zone, including every tenant/org/app hostname under it), or a
+/// hostname the Sys owner API resolves (`GET /v1/resolve/hostname` - a
+/// tenant env on a custom org domain such as an app's own domain). An
+/// arbitrary external name (an SNI such as `ramamo.com`) is NOT owned and
+/// is refused instead of being signed.
+pub async fn is_fleet_owned(state: &AppState, hostname: &str) -> bool {
+    if sentin8::config::is_builtin_local(hostname) {
+        return true;
+    }
+    if sentin8::config::is_fleet_hostname(hostname, &state.config.sentin8_domain) {
+        return true;
+    }
+    state.hosts.resolve(hostname).await.is_some()
 }
 
 fn generate_nonce() -> String {

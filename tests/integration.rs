@@ -1608,7 +1608,7 @@ mod tests {
             // metadata's source field, not the actual signature).
             let ca_family = CaFamily::ensure(&config).unwrap();
             let (leaf_pem, key_pem) = ca_family
-                .sign_leaf("example.dev", &["example.dev".to_string()], 90)
+                .sign_leaf("example.local.sentin8.dev", &["example.local.sentin8.dev".to_string()], 90)
                 .unwrap();
             let cache_id = "reuse-seed-cert";
             let cert_dir = config.cert_dir(cache_id);
@@ -1620,7 +1620,7 @@ mod tests {
                 .unwrap()
                 .as_secs();
             let meta = serde_json::json!({
-                "domain": "example.dev",
+                "domain": "example.local.sentin8.dev",
                 "pq_mode": sentin8::config::pq_mode(),
                 "issued_at": now,
                 "expires_at": now + 86400,
@@ -1645,7 +1645,7 @@ mod tests {
             let req = NewOrderRequest {
                 identifiers: vec![Identifier {
                     id_type: "dns".into(),
-                    value: "example.dev".into(),
+                    value: "example.local.sentin8.dev".into(),
                 }],
                 notBefore: None,
                 notAfter: None,
@@ -1667,6 +1667,78 @@ mod tests {
                 nonce_hits.load(std::sync::atomic::Ordering::SeqCst),
                 0,
                 "no directory fetch either"
+            );
+
+            std::fs::remove_dir_all(&config.data_dir).ok();
+        });
+    }
+
+    /// SNIGATE-1 (DESIGN §4.1 + §4.1b): a LOCAL order for a name the fleet
+    /// does not own is refused at new-order with
+    /// `urn:ietf:params:acme:error:rejectedIdentifier`. The live incident
+    /// was `ramamo.com` on the public :443: an internal classification
+    /// short-circuited the HTTP-01 challenge, so the platform CA signed a
+    /// leaf for a domain the fleet does not control. Ownership is the
+    /// second gate, independent of the exposure map.
+    #[test]
+    fn local_order_for_unowned_hostname_is_refused() {
+        install_provider();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            use sentin8_acme_server::acme::{Identifier, NewOrderRequest};
+            use sentin8_acme_server::ca::CaFamily;
+            use sentin8_acme_server::state::AppState;
+
+            let config = mk_config();
+            config.init_dirs().unwrap();
+            let ca_family = CaFamily::ensure(&config).unwrap();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgresql://unused@localhost/none")
+                .unwrap();
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+
+            let req = NewOrderRequest {
+                identifiers: vec![Identifier {
+                    id_type: "dns".into(),
+                    value: "ramamo.com".into(),
+                }],
+                notBefore: None,
+                notAfter: None,
+                accountId: None,
+                keyThumbprint: None,
+            };
+            let resp = sentin8_acme_server::acme::new_order(
+                axum::extract::State(state.clone()),
+                axum::Json(req),
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::FORBIDDEN,
+                "an unowned hostname must be refused at new-order"
+            );
+            let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                v["type"], "urn:ietf:params:acme:error:rejectedIdentifier",
+                "refusal must carry the RFC 8555 rejectedIdentifier error type"
+            );
+            assert!(
+                state
+                    .config
+                    .orders_dir()
+                    .read_dir()
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "no order record may be written for a refused identifier"
             );
 
             std::fs::remove_dir_all(&config.data_dir).ok();

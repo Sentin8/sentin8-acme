@@ -310,11 +310,31 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
     )
     .await?;
 
-    let state = Arc::new(AppState::with_policy_engine(
+    // CERTENV-2: load the `tls:exposure` map EAGERLY (fail-open: an
+    // unreachable Valkey leaves the empty map, which classifies everything
+    // internal). Without this the first order after every restart was
+    // classified against an empty map and minted a platform-CA leaf for a
+    // hostname the fleet had already declared `external` - the stale-leaf
+    // loop this story closes.
+    let exposure = match sentin8::auth::workload_registry::ExposureMap::boot_load("sentin8:acme")
+        .await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "acme: exposure map unavailable at boot - hostnames classify internal until the TTL refresh"
+            );
+            sentin8::auth::workload_registry::ExposureMap::boot_load_empty("sentin8:acme")
+        }
+    };
+
+    let state = Arc::new(AppState::with_state(
         config,
         ca,
         pool.clone(),
         Some(policy_engine),
+        exposure,
     ));
 
     // Traffic metrics - count inbound requests and publish to the same
