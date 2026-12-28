@@ -2278,11 +2278,10 @@ pub async fn sweep(state: &AppState) -> usize {
                 "source": "local",
                 // the provenance stamp the reuse scan keys on.
                 "issuer": issuer_stamp(&state.config, "local"),
-                // The replaced leaf's ordering workload and download/reuse are
-                // scoped by it: a renewal that dropped it would make the
-                // renewed leaf undownloadable. A legacy record without the
-                // field renews under the empty binding (fail-closed, never
-                // widening).
+                // The replaced leaf's ordering workload: download and reuse
+                // are scoped by it, so a renewal carries it forward. The guard
+                // above skips a legacy record with no workload (it never reaches
+                // here); the fallback keeps the write total.
                 "workload": metadata.get("workload").cloned().unwrap_or(serde_json::Value::Null),
                 "renewed_from": metadata.get("serial").cloned().unwrap_or(serde_json::Value::Null),
             });
