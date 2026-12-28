@@ -232,7 +232,15 @@ pub async fn revoke_certificate(
         sentin8::shield::EvalTarget::new("sentin8:acme:admin"),
     )
     .await?;
-    let cert_dir = state.config.data_dir.join("certificates").join(&id);
+    let cert_dir = match state.config.safe_cert_dir(&id) {
+        Ok(d) => d,
+        Err(_) => {
+            return Err((
+                axum::http::StatusCode::NOT_FOUND,
+                format!("certificate not found: {id}"),
+            ))
+        }
+    };
     if !cert_dir.exists() {
         return Err((
             axum::http::StatusCode::NOT_FOUND,

@@ -51,6 +51,10 @@ pub struct AppState {
     /// is signed only for a name this answers for (or a built-in local
     /// form / a name inside the configured `SENTIN8_DOMAIN` namespace).
     pub hosts: sentin8::tls::context::HostContextResolver,
+    /// The workload registry map (`m2m:workloads`), boot-loaded. The
+    /// issuance gate refuses a workload whose record is `enabled=false`
+    /// (design §3.1 rule 8).
+    pub workloads: sentin8::auth::workload_registry::WorkloadMap,
 }
 
 impl AppState {
@@ -149,6 +153,11 @@ impl AppState {
             // cert identity). Own cache, tenant-plane TTL.
             hosts: sentin8::tls::context::HostContextResolver::new(
                 sentin8::tls::MappingCache::new(),
+                "sentin8:acme",
+            ),
+            // The workload registry map: an empty snapshot in tests
+            // (`boot_load_empty`); the boot path loads the live map.
+            workloads: sentin8::auth::workload_registry::WorkloadMap::boot_load_empty(
                 "sentin8:acme",
             ),
         }

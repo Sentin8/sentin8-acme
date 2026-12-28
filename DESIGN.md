@@ -508,6 +508,11 @@ the old SCRAM-tier distinction is retired with the passwords):
 | admin | `GET /v1/admin/ui/{page}`, `GET /v1/admin/{resource}`, `POST /v1/admin/certificates/{id}/revoke` | Shield | - |
 | health | `GET /v1/health` | none | - |
 
+The record identifiers that appear in paths (`order_id`, `authz_id`,
+`cert_id`, the admin revoke id) are validated against `[A-Za-z0-9_-]{1,64}`
+before any file access (`AcmeConfig::safe_order_path` / `safe_authz_path` /
+`safe_cert_dir`); a non-record identifier is a 404.
+
 **Event flow (local outbox → Bus → trigger):**
 
 ```mermaid

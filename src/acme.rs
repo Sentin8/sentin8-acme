@@ -18,7 +18,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -60,9 +59,7 @@ pub async fn directory_handler(
     let base = format!("https://{host}/acme");
     Json(AcmeDirectory {
         new_nonce: format!("{base}/new-nonce"),
-        new_account: format!("{base}/new-account"),
         new_order: format!("{base}/new-order"),
-        revoke_cert: format!("{base}/revoke-cert"),
         key_change: format!("{base}/key-change"),
     })
 }
@@ -83,102 +80,6 @@ pub async fn new_nonce(State(state): State<Arc<AppState>>) -> impl IntoResponse 
         [("Replay-Nonce", nonce)],
         axum::body::Body::empty(),
     )
-}
-
-// ── Account (RFC 8555 §7.1.2) ──────────────────────────────────────────
-
-#[derive(Debug, Serialize, Deserialize)]
-#[allow(non_snake_case)]
-/// Request body for `POST /acme/new-account`.
-pub struct NewAccountRequest {
-    /// Contact URLs for the account (e.g. `mailto:`).
-    #[serde(default)]
-    pub contact: Vec<String>,
-    /// Whether the client agrees to the terms of service.
-    #[serde(default)]
-    pub termsOfServiceAgreed: bool,
-    /// Return an error instead of creating a new account.
-    #[serde(default)]
-    pub onlyReturnExisting: bool,
-    /// The account's public key as a JWK (RFC 7517). Acme computes the
-    /// RFC 7638 thumbprint over it and stores the hash - every
-    /// account-scoped request must then present a key whose thumbprint
-    /// matches (RFC 8555 §6.2 account-key binding).
-    #[serde(default)]
-    pub jwk: Option<serde_json::Value>,
-}
-
-/// `POST /acme/new-account` - register a new ACME account (RFC 8555 §7.1.2),
-/// persisted to the accounts directory and announced as
-/// `sentin8:acme:account:created`.
-#[utoipa::path(
-    post,
-    path = "/acme/new-account",
-    responses(
-        (status = 201, description = "Account created/updated (JWS-verified)"),
-        (status = 400, description = "Malformed JWS"),
-        (status = 403, description = "Rejected identifier policy"),
-    ),
-    security(),
-)]
-pub async fn new_account(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<NewAccountRequest>,
-) -> Response {
-    if req.onlyReturnExisting {
-        return (StatusCode::BAD_REQUEST, "account not found").into_response();
-    }
-
-    // RFC 7638 thumbprint over the presented key (when the client embeds
-    // its JWK). Absent a JWK the account is created WITHOUT key binding
-    // (platform-internal consumers); thumbprint-bound accounts gain the
-    // §6.2 verification on their account-scoped requests.
-    let key_thumbprint = match req.jwk.as_ref().map(calculate_thumbprint) {
-        Some(Ok(t)) => Some(t),
-        Some(Err(e)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "type": "urn:ietf:params:acme:error:malformed",
-                    "detail": format!("invalid embedded JWK: {e}"),
-                })),
-            )
-                .into_response()
-        }
-        None => None,
-    };
-    let account_id = Uuid::new_v4().to_string();
-    let account = AccountRecord {
-        id: account_id.clone(),
-        contact: req.contact,
-        status: "valid".into(),
-        created_at: now_ts(),
-        key_thumbprint: key_thumbprint.unwrap_or_default(),
-    };
-
-    let account_path = state
-        .config
-        .accounts_dir()
-        .join(format!("{account_id}.json"));
-    let json = serde_json::to_string(&account).unwrap();
-    std::fs::write(&account_path, json).ok();
-
-    emit_event(
-        &state,
-        "sentin8:acme:account:created",
-        serde_json::to_value(&account).unwrap_or_default(),
-    )
-    .await;
-    let location = format!("{}/acme/account/{account_id}", state.issuer);
-    (
-        StatusCode::CREATED,
-        [
-            ("Location", location),
-            ("Content-Type", "application/json".to_string()),
-        ],
-        Json(account),
-    )
-        .into_response()
 }
 
 // ── Order (RFC 8555 §7.1.3) ────────────────────────────────────────────
@@ -231,6 +132,10 @@ pub struct OrderRecord {
     pub certificate: Option<String>,
     /// Creation time (unix seconds).
     pub created_at: u64,
+    /// The workload that placed the order (design §3.1 rule 3). Every read,
+    /// challenge notify, finalize and download compares it to the caller.
+    #[serde(default)]
+    pub workload: String,
 }
 
 /// `POST /acme/new-order` - create an order (RFC 8555 §7.1.3).
@@ -250,38 +155,27 @@ pub struct OrderRecord {
 )]
 pub async fn new_order(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<NewOrderRequest>,
 ) -> Response {
-    // ── Account-key binding (RFC 8555 §6.2) ──
-    // When the referenced account was created with a key thumbprint, the
-    // order must present the SAME thumbprint - a stolen account id without
-    // the account private key cannot place orders.
-    if let Some(account_id) = req.accountId.as_deref() {
-        let account_path = state
-            .config
-            .accounts_dir()
-            .join(format!("{account_id}.json"));
-        let bound = std::fs::read_to_string(&account_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<AccountRecord>(&s).ok())
-            .map(|a| a.key_thumbprint)
-            .unwrap_or_default();
-        if !bound.is_empty() {
-            let presented = req.keyThumbprint.as_deref().unwrap_or("");
-            if bound != presented {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "type": "urn:ietf:params:acme:error:unauthorized",
-                        "detail": "JWS embedded key thumbprint does not match the account key (RFC 8555 §6.2)",
-                    })),
-                )
-                    .into_response();
-            }
+    // ── Issuance identity (design §3.1 rule 1) ──
+    // The caller's identity is its workload client certificate: the TLS
+    // layer verified it against the platform CA and injected
+    // `X-Sentin8-Client-Cert-Subject` = `CN=m2m-{workload}`. No certificate
+    // is a 401.
+    let Some(workload) = crate::issuance::caller_workload(&headers) else {
+        return unauthorized("a verified workload certificate is required");
+    };
+    // Disabled workloads are refused (design §3.1 rule 8). A missing record
+    // here is NOT a refusal yet: the entitlement gate below names the only
+    // identities that may hold a leaf, and the registry map may not have
+    // loaded on a cold start.
+    if let Some(rec) = state.workloads.get(&workload).await {
+        if !rec.enabled {
+            return forbidden("this workload is disabled");
         }
     }
 
-    // ── Domain classification (DESIGN §4.1) ──
     // The exposure map decides: a hostname declared `external` relays to
     // the upstream CA, everything else is signed by the platform CA.
     // `SENTIN8_ACME_FORCE_INTERNAL` overrides the whole map, so an
@@ -322,7 +216,7 @@ pub async fn new_order(
     // resolvable and the platform root is not publicly trusted).
     if all_external {
         if state.config.may_order_external() {
-            return relay_new_order(&state, &req).await;
+            return relay_new_order(&state, &req, &workload).await;
         }
         return (
             StatusCode::FORBIDDEN,
@@ -358,6 +252,17 @@ pub async fn new_order(
         }
     }
 
+    // ── Entitlement gate (design §3.1 rule 2) ──
+    // The caller may order only a hostname it is entitled to: its own
+    // service's hostnames, a built-in local form, or (for the ingress
+    // bridge) any fleet-owned hostname.
+    for ident in &req.identifiers {
+        let resolved = state.hosts.resolve(&ident.value).await;
+        if !crate::issuance::entitled(&state, &workload, &ident.value, resolved.as_ref()).await {
+            return forbidden("this workload is not entitled to the requested hostname");
+        }
+    }
+
     let order_id = Uuid::new_v4().to_string();
     let authz_id = Uuid::new_v4().to_string();
     let base = format!("{}/acme", state.issuer);
@@ -370,6 +275,7 @@ pub async fn new_order(
         finalize: format!("{base}/order/{order_id}/finalize"),
         certificate: None,
         created_at: now_ts(),
+        workload: workload.clone(),
     };
 
     // Store order
@@ -392,6 +298,7 @@ pub async fn new_order(
             url: format!("{base}/challenge/{}", Uuid::new_v4()),
         }],
         order_id: Some(order_id.clone()),
+        workload: workload.clone(),
     };
     let authz_path = state
         .config
@@ -439,6 +346,9 @@ pub struct AuthorizationRecord {
     /// upstream directly, unsigned; live finding).
     #[serde(default)]
     pub order_id: Option<String>,
+    /// The workload the linked order was placed by (design §3.1 rule 3).
+    #[serde(default)]
+    pub workload: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -469,15 +379,30 @@ pub struct ChallengeRecord {
 )]
 pub async fn get_authz(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(authz_id): AxumPath<String>,
 ) -> Response {
-    let path = state
-        .config
-        .orders_dir()
-        .join(format!("authz-{authz_id}.json"));
+    // identity + binding (design §3.1 rules 1, 3).
+    let caller = match issuance_caller(&state, &headers).await {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
+    // the path id is untrusted; a non-record identifier is a 404.
+    let path = match state.config.safe_authz_path(&authz_id) {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "authorization not found").into_response(),
+    };
     match std::fs::read_to_string(&path) {
         Ok(json) => {
-            let authz: AuthorizationRecord = serde_json::from_str(&json).unwrap();
+            let authz: AuthorizationRecord = match serde_json::from_str(&json) {
+                Ok(a) => a,
+                Err(_) => {
+                    return (StatusCode::NOT_FOUND, "authorization not found").into_response()
+                }
+            };
+            if let Err(resp) = require_same_workload(&authz.workload, &caller) {
+                return resp;
+            }
             Json(authz).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "authorization not found").into_response(),
@@ -505,8 +430,14 @@ pub async fn get_authz(
 )]
 pub async fn challenge_ready(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(challenge_id): AxumPath<String>,
 ) -> Response {
+    // identity + binding (design §3.1 rules 1, 3).
+    let caller = match issuance_caller(&state, &headers).await {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
     // Local domains skip verification (the challenge target IS this
     // server's host network) - mark valid directly. External domains
     // notify the upstream CA; the key authorization was captured at
@@ -530,6 +461,12 @@ pub async fn challenge_ready(
                     .iter()
                     .position(|c| c.id == challenge_id || c.url.ends_with(&challenge_id));
                 if let Some(idx) = challenge_idx {
+                    // only the workload that placed the order may
+                    // signal its challenge (design §3.1 rule 3). The record
+                    // id is untrusted, so the binding is the authorization.
+                    if let Err(resp) = require_same_workload(&authz.workload, &caller) {
+                        return resp;
+                    }
                     {
                         let ch = &mut authz.challenges[idx];
 
@@ -666,17 +603,30 @@ pub struct FinalizeRequest {
 )]
 pub async fn finalize_order(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(order_id): AxumPath<String>,
     Json(req): Json<FinalizeRequest>,
 ) -> Response {
-    let order_path = state.config.orders_dir().join(format!("{order_id}.json"));
+    // identity + binding (design §3.1 rules 1, 3).
+    let caller = match issuance_caller(&state, &headers).await {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
+    // the path id is untrusted; a non-record identifier is a 404.
+    let order_path = match state.config.safe_order_path(&order_id) {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "order not found").into_response(),
+    };
     let order_json = match std::fs::read_to_string(&order_path) {
         Ok(j) => j,
         Err(_) => return (StatusCode::NOT_FOUND, "order not found").into_response(),
     };
 
     // Check if this is a proxy order (external domain)
-    let parsed: serde_json::Value = serde_json::from_str(&order_json).unwrap();
+    let parsed: serde_json::Value = match serde_json::from_str(&order_json) {
+        Ok(v) => v,
+        Err(_) => return (StatusCode::NOT_FOUND, "order not found").into_response(),
+    };
     let is_proxy = parsed
         .get("is_proxy")
         .and_then(|v| v.as_bool())
@@ -685,6 +635,11 @@ pub async fn finalize_order(
         .get("order")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_else(|| serde_json::from_str(&order_json).unwrap());
+
+    // the order belongs to the workload that placed it.
+    if let Err(resp) = require_same_workload(&order.workload, &caller) {
+        return resp;
+    }
 
     if is_proxy {
         return relay_finalize_order(&state, &order_id, &order, &parsed).await;
@@ -722,10 +677,9 @@ pub async fn finalize_order(
             .next()
             .map(|id| id.to_string())
             .unwrap_or_default();
-        let path = state
-            .config
-            .orders_dir()
-            .join(format!("authz-{authz_id}.json"));
+        let Ok(path) = state.config.safe_authz_path(&authz_id) else {
+            return false;
+        };
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<AuthorizationRecord>(&s).ok())
@@ -809,7 +763,7 @@ pub async fn finalize_order(
     // reuse, every re-request minted a fresh leaf + directory
     // (52,761 dirs / 650 MB observed before this rule).
     if let Some((existing_id, _existing_domain)) =
-        find_reusable_cert(&state.config, &domain, "local")
+        find_reusable_cert_for(&state.config, &domain, "local", Some(&order.workload))
     {
         tracing::info!(domain = %domain, cert_id = %existing_id, "reuse-before-mint: returning existing certificate");
         order.status = "valid".into();
@@ -858,6 +812,8 @@ pub async fn finalize_order(
         "source": "local",
         // the provenance stamp the reuse scan keys on.
         "issuer": issuer_stamp(&state.config, "local"),
+        // the ordering workload - reuse and download are scoped by it.
+        "workload": order.workload,
     });
     std::fs::write(state.config.cert_meta_path(&cert_id), meta.to_string()).ok();
 
@@ -892,10 +848,34 @@ pub async fn finalize_order(
 )]
 pub async fn get_cert(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(cert_id): AxumPath<String>,
 ) -> Response {
-    let cert_path = state.config.cert_path(&cert_id);
-    let key_path = state.config.cert_key_path(&cert_id);
+    // identity + binding (design §3.1 rules 1, 3). Key delivery
+    // reaches only the workload the leaf was issued to.
+    let caller = match issuance_caller(&state, &headers).await {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
+    // the path id is untrusted; a non-record identifier is a 404.
+    let cert_dir = match state.config.safe_cert_dir(&cert_id) {
+        Ok(d) => d,
+        Err(_) => return (StatusCode::NOT_FOUND, "certificate not found").into_response(),
+    };
+    // The leaf's metadata binds it to the workload that ordered it.
+    if let Ok(meta_text) = std::fs::read_to_string(cert_dir.join("metadata.json")) {
+        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_text) {
+            let owner = meta
+                .get("workload")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Err(resp) = require_same_workload(owner, &caller) {
+                return resp;
+            }
+        }
+    }
+    let cert_path = cert_dir.join("cert.pem");
+    let key_path = cert_dir.join("key.pem");
     match (
         std::fs::read_to_string(&cert_path),
         std::fs::read_to_string(&key_path),
@@ -945,38 +925,39 @@ pub async fn get_cert(
 )]
 pub async fn get_order(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     AxumPath(order_id): AxumPath<String>,
 ) -> Response {
-    let path = state.config.orders_dir().join(format!("{order_id}.json"));
-    match std::fs::read_to_string(&path) {
-        Ok(json) => Json(json).into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "order not found").into_response(),
+    // identity + binding (design §3.1 rules 1, 3).
+    let caller = match issuance_caller(&state, &headers).await {
+        Ok(w) => w,
+        Err(resp) => return resp,
+    };
+    // the path id is untrusted; a non-record identifier is a 404.
+    let path = match state.config.safe_order_path(&order_id) {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "order not found").into_response(),
+    };
+    let json = match std::fs::read_to_string(&path) {
+        Ok(j) => j,
+        Err(_) => return (StatusCode::NOT_FOUND, "order not found").into_response(),
+    };
+    // A proxy (relay) order embeds the order under `order`; a plain local
+    // record is the order itself. Compare the bound workload either way.
+    let owner = serde_json::from_str::<serde_json::Value>(&json)
+        .ok()
+        .and_then(|v| {
+            v.get("order")
+                .and_then(|o| o.get("workload"))
+                .or_else(|| v.get("workload"))
+                .and_then(|w| w.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
+    if let Err(resp) = require_same_workload(&owner, &caller) {
+        return resp;
     }
-}
-
-// ── Revocation (RFC 8555 §7.6) ─────────────────────────────────────────
-
-/// `POST /acme/revoke-cert` - revoke a certificate (RFC 8555 §7.6),
-/// marking its metadata and announcing `sentin8:acme:certificate:revoked`.
-#[utoipa::path(
-    post,
-    path = "/acme/revoke-cert",
-    responses(
-        (status = 200, description = "Certificate revoked (metadata flag / upstream relay)"),
-        (status = 400, description = "Malformed revocation request"),
-    ),
-    security(),
-)]
-pub async fn revoke_cert(
-    State(state): State<Arc<AppState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> Response {
-    // Mark the certificate metadata as revoked. The `certificate` field
-    // in the request is the base64url-encoded certificate to revoke; the
-    // handler finds the matching cert_id in the certs directory and sets
-    // `revoked: true` in its metadata.
-    emit_event(&state, "sentin8:acme:certificate:revoked", _req.clone()).await;
-    (StatusCode::OK, "").into_response()
+    Json(json).into_response()
 }
 
 // ── CA download (public endpoints) ─────────────────────────────────────
@@ -1093,23 +1074,25 @@ fn current_enrollment_claim() -> (String, i64) {
     read().unwrap_or_else(|| (String::new(), 0))
 }
 
-/// Fleet enrollment verification (captain DESIGN §11.2).
+/// Fleet enrollment verification (captain DESIGN §11.2, design §3.2).
 ///
-/// Verify a caller's enrollment claim against the FLEET-published records
-/// (`captain:enrollment:{ip}`, TTL 120 - captain re-publishes the current
-/// sealed record on every monitor tick). This is the MULTI-HOST path: acme
-/// is a fleet singleton pinned to the base machine, but a workload spawned
-/// on a provisioned machine still needs its first-boot `m2m-*` mint -
-/// its captain published the claim under the machine's own key.
+/// Verify a caller's enrollment CLAIM for `service_type` against the
+/// FLEET-published records (`captain:enrollment:{ip}`, TTL 120 - captain
+/// re-publishes the current sealed record on every monitor tick). This is
+/// the MULTI-HOST path: acme is a fleet singleton pinned to the base
+/// machine, but a workload spawned on a provisioned machine still needs its
+/// first-boot `m2m-*` mint - its captain published the record under the
+/// machine's own key.
 ///
-/// Freshness is anchored on the RECORD's `generated_at` (captain's TTL
-/// rotation re-stamps fleet records exactly like the sealed file), using
-/// the same shared [`sentin8::config::bootstrap::claim_is_valid`].
-///
-/// Fail-closed on any transport/parse error: an unreadable fleet returns
-/// `false` and the caller falls back to bearer verification.
-async fn fleet_enrollment_matches(secret: &str, valkey_url: &str) -> bool {
-    if secret.is_empty() {
+/// The comparison is constant-time and the claim is recomputed for the
+/// presented service from the published record's secret - a claim for
+/// another service never matches.
+async fn fleet_enrollment_matches(
+    claim: &str,
+    service_type: &str,
+    valkey_url: &str,
+) -> bool {
+    if claim.is_empty() || service_type.is_empty() {
         return false;
     }
     // The factory resolves the scheme itself (it REQUIRES valkeys:// -
@@ -1144,11 +1127,41 @@ async fn fleet_enrollment_matches(secret: &str, valkey_url: &str) -> bool {
             .get("generated_at")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        if published == secret && sentin8::config::bootstrap::claim_is_valid(published, ts) {
+        if sentin8::config::bootstrap::claim_is_valid(published, ts)
+            && sentin8::config::bootstrap::verify_claim(published, service_type, claim)
+        {
             return true;
         }
     }
     false
+}
+
+/// Whether the requested client-certificate workload is owned by the claimed
+/// service (design §3.2 rule 4).
+///
+/// A workload is owned by the service its registry record's `service_type`
+/// names. `{service}` and `{service}-tls` (dash or colon spelling) are both
+/// the service's own workloads. A registry miss is a `403` (fail-closed).
+async fn workload_owned_by(state: &AppState, workload: &str, claimed_service: &str) -> bool {
+    let claimed_dash = sentin8::config::service_dash_form(&sentin8::config::canonical_service_type(
+        claimed_service,
+    ));
+    // The `{service}` and `{service}-tls` identities are the service's own.
+    let workload_dash = sentin8::config::service_dash_form(&sentin8::config::canonical_service_type(
+        workload.trim_end_matches("-tls"),
+    ));
+    if workload_dash == claimed_dash {
+        return true;
+    }
+    // Otherwise the registry record decides the owner.
+    match state.workloads.get(workload).await {
+        Some(rec) => {
+            sentin8::config::service_dash_form(&sentin8::config::canonical_service_type(
+                &rec.service_type,
+            )) == claimed_dash
+        }
+        None => false,
+    }
 }
 
 /// `POST /v1/client-cert` - mint an mTLS client certificate.
@@ -1194,7 +1207,11 @@ pub async fn issue_client_cert(
     // longer than any dev/ops rotation cadence needs. The m2m load path
     // re-mints inside a 7-day renewal window, so a fleet never runs on an
     // expiring identity.
-    let days = req.days.unwrap_or(30).clamp(1, 3650);
+    // (design §3.2 rule 5): `days` is clamped to the configured leaf
+    // lifetime on every admission channel - a caller-chosen year-long
+    // workload identity is not a configuration option.
+    let leaf_lifetime = state.config.leaf_cert_days.max(1);
+    let days = req.days.unwrap_or(30).clamp(1, leaf_lifetime);
     let cn = format!("m2m-{service_name}");
 
     // GUARDED issuance - three admission channels, each independently
@@ -1202,12 +1219,14 @@ pub async fn issue_client_cert(
     //
     // (a) BOOTSTRAP ENROLLMENT - a first-boot workload holds no cert and
     //     no token (the very cycle this endpoint exists to break), so it
-    //     presents the `X-Sentin8-Bootstrap-Enrollment` secret that CAPTAIN
-    //     brokered to BOTH the workload and this process at spawn time.
-    //     Verified locally (no auth round-trip, no chicken-egg), time-boxed
-    //     (captain-stamped timestamp + TTL), and scoped: it can mint ONLY
-    //     `m2m-*` client certs (never TLS server certs). Logged at warn so
-    //     enrollment mints are always visible in the audit trail.
+    //     presents the `X-Sentin8-Bootstrap-Enrollment` CLAIM that CAPTAIN
+    //     derived for this service at spawn time (design §3.2). The claim
+    //     is `HMAC-SHA256(secret, "sentin8-enroll-v1|" + service_type)`;
+    //     acme recomputes it from its own current record and compares in
+    //     constant time. It can mint ONLY `m2m-*` client certs (never TLS
+    //     server certs), and only workloads the claimed service owns.
+    //     Logged at warn so enrollment mints are always visible in the
+    //     audit trail.
     // (b) SELF-ISSUANCE - the caller presents a Sentin8:Auth bearer whose
     //     `sub` equals the requested `service_name` (M2M tokens carry the
     //     client_name in `sub`): a workload re-issuing its own identity.
@@ -1215,53 +1234,68 @@ pub async fn issue_client_cert(
     //     `sentin8:acme:clientcert:issue` scope (the platform vocabulary
     //     scope; never in a grant row): `sentin8-cli vertical enroll` can
     //     provision any declared workload's initial certificate.
-    let bootstrap_claim = (
-        headers
-            .get("x-sentin8-bootstrap-enrollment")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string(),
-        headers
-            .get("x-sentin8-bootstrap-enrollment-ts")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0),
-    );
+    let bootstrap_claim = headers
+        .get("x-sentin8-bootstrap-enrollment")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    // The service the claim is scoped to (design §3.2 rule 1). A body
+    // `service_name` that names a workload outside that service's ownership
+    // is refused below.
+    let bootstrap_service = headers
+        .get("x-sentin8-bootstrap-service")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     // The caller's claim is verified against the CURRENT captain record,
     // read fresh from disk per request - NOT against this process's
     // spawn-time env copy: an env snapshot goes stale after the record
-    // TTL while the fleet is still converging (captain regenerates the
-    // record mid-boot, and bearer-less DCR callers would 401 against the
-    // expired copy until a respawn refreshed it). Captain re-seals the
-    // record file at every regeneration and it is readable by this
-    // service (0600, master-key sealed), so the file IS the authoritative
-    // current claim. The env copy remains a fallback for the window where
-    // the file is unreadable (e.g. permission drift) - fail-closed either
-    // way.
-    let current_claim = current_enrollment_claim();
-    // Freshness is anchored on the RECORD's timestamp (captain re-stamps
-    // it on every TTL expiry, so the file is always current). The
-    // CALLER's ts is its spawn-time copy - checking it would reject every
-    // first-boot workload spawned long before acme validates. The secret
-    // equality is the real possession proof; the caller ts is
-    // informational.
-    let mut bootstrap_ok = !current_claim.0.is_empty()
-        && bootstrap_claim.0 == current_claim.0
-        && sentin8::config::bootstrap::claim_is_valid(&current_claim.0, current_claim.1);
-    // (captain DESIGN §11.2): the multi-host miss path - the
-    // local record says no (acme pinned on machine A, workload spawned on
-    // machine B), so verify the claim against the fleet-published
-    // records before falling back to bearer. Same possession proof
-    // (secret equality against a live, fresh, captain-published record),
-    // same mint scope (m2m-* only).
-    if !bootstrap_ok && !bootstrap_claim.0.is_empty() {
-        bootstrap_ok = fleet_enrollment_matches(&bootstrap_claim.0, &state.config.valkey_url).await;
+    // TTL while the fleet is still converging. Captain re-seals the record
+    // file at every regeneration and it is readable by this service (0600,
+    // master-key sealed), so the file IS the authoritative current record.
+    let current_record = current_enrollment_claim();
+    // Freshness is anchored on the RECORD's timestamp (captain re-stamps it
+    // on every TTL expiry, so the file is always current).
+    let mut bootstrap_ok = !current_record.0.is_empty()
+        && !bootstrap_service.is_empty()
+        && sentin8::config::bootstrap::claim_is_valid(&current_record.0, current_record.1)
+        && sentin8::config::bootstrap::verify_claim(
+            &current_record.0,
+            &bootstrap_service,
+            &bootstrap_claim,
+        );
+    // (captain DESIGN §11.2): the multi-host miss path - the local record
+    // says no (acme pinned on machine A, workload spawned on machine B), so
+    // verify the claim against the fleet-published records before falling
+    // back to bearer.
+    if !bootstrap_ok && !bootstrap_claim.is_empty() && !bootstrap_service.is_empty() {
+        bootstrap_ok = fleet_enrollment_matches(
+            &bootstrap_claim,
+            &bootstrap_service,
+            &state.config.valkey_url,
+        )
+        .await;
         if bootstrap_ok {
             tracing::warn!(
                 service_name = %service_name,
                 "acme: enrollment claim verified via the FLEET record (multi-host first-boot)"
             );
         }
+    }
+    // Name authorization (design §3.2 rule 4): the requested workload must
+    // be owned by the claimed service. A registry miss is 403 (fail-closed).
+    if bootstrap_ok && !workload_owned_by(&state, &service_name, &bootstrap_service).await {
+        tracing::warn!(
+            service_name = %service_name,
+            claimed_service = %bootstrap_service,
+            "acme: enrollment claim refused - the workload is not owned by the claimed service"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            "client-cert issuance denied: the requested workload is not owned by the claimed service",
+        )
+            .into_response();
     }
 
     let auth = if bootstrap_ok {
@@ -1393,6 +1427,64 @@ fn generate_nonce() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// A `401` response: the caller presented no verified workload certificate.
+fn unauthorized(detail: &str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "type": "urn:ietf:params:acme:error:unauthorized",
+            "detail": detail,
+        })),
+    )
+        .into_response()
+}
+
+/// A `403` response: the caller is authenticated but not entitled.
+fn forbidden(detail: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "type": "urn:ietf:params:acme:error:unauthorized",
+            "detail": detail,
+        })),
+    )
+        .into_response()
+}
+
+/// The caller identity + entitlement gate shared by every issuance route
+/// (design §3.1 rules 1, 2, 3).
+///
+/// Returns the caller's workload name on success; an `Err` response (401 or
+/// 403) otherwise.
+async fn issuance_caller(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<String, Response> {
+    let Some(workload) = crate::issuance::caller_workload(headers) else {
+        return Err(unauthorized("a verified workload certificate is required"));
+    };
+    if let Some(rec) = state.workloads.get(&workload).await {
+        if !rec.enabled {
+            return Err(forbidden("this workload is disabled"));
+        }
+    }
+    Ok(workload)
+}
+
+/// Enforce the order record's workload binding: `record.workload` must equal
+/// the caller (design §3.1 rule 3). A record with no binding (`""`, a
+/// pre-binding record) is refused too - the binding is a required field from
+/// the target state on.
+fn require_same_workload(record_workload: &str, caller: &str) -> Result<(), Response> {
+    if record_workload == caller {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "this resource belongs to another workload",
+        ))
+    }
+}
+
 fn now_ts() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1465,6 +1557,19 @@ pub fn find_reusable_cert(
     domain: &str,
     required_source: &str,
 ) -> Option<(String, String)> {
+    find_reusable_cert_for(config, domain, required_source, None)
+}
+
+/// [`find_reusable_cert`] scoped to a workload (design §3.1 rule 4): an
+/// existing leaf answers an order only when its metadata `workload` equals
+/// the caller. Instances of one service keep sharing a leaf; two different
+/// workloads never share a private key.
+pub fn find_reusable_cert_for(
+    config: &crate::config::AcmeConfig,
+    domain: &str,
+    required_source: &str,
+    workload: Option<&str>,
+) -> Option<(String, String)> {
     let now = now_ts();
     let active_mode = sentin8::config::pq_mode();
     let required_stamp = issuer_stamp(config, required_source);
@@ -1502,6 +1607,14 @@ pub fn find_reusable_cert(
         if meta.get("revoked").and_then(|r| r.as_bool()).unwrap_or(false) {
             continue; // a revoked cert is never reused - force a fresh mint
         }
+        // reuse is scoped by workload - a leaf is shared within one
+        // workload's instances only (design §3.1 rule 4).
+        if let Some(w) = workload {
+            let owner = meta.get("workload").and_then(|v| v.as_str()).unwrap_or("");
+            if owner != w {
+                continue;
+            }
+        }
         let issued_at = meta.get("issued_at").and_then(|v| v.as_u64()).unwrap_or(0);
         let expires_at = meta.get("expires_at").and_then(|v| v.as_u64()).unwrap_or(0);
         if expires_at <= now {
@@ -1516,25 +1629,6 @@ pub fn find_reusable_cert(
         }
     }
     best.map(|(_, id)| (id, domain.to_string()))
-}
-
-// ── Account record ─────────────────────────────────────────────────────
-
-#[derive(Debug, Serialize, Deserialize)]
-/// A registered ACME account as persisted.
-pub struct AccountRecord {
-    /// Account id.
-    pub id: String,
-    /// Contact URLs for the account.
-    pub contact: Vec<String>,
-    /// Account status (`valid`).
-    pub status: String,
-    /// Creation time (unix seconds).
-    pub created_at: u64,
-    /// RFC 7638 SHA-256 thumbprint (base64url, no padding) of the
-    /// account's public JWK - verified on every account-scoped request.
-    #[serde(default)]
-    pub key_thumbprint: String,
 }
 
 // ── Upstream relay (acme DESIGN.md §4.2) ──────────────────────
@@ -1576,7 +1670,11 @@ fn default_http01() -> crate::upstream::ChallengeKind {
 /// the local order + authz mirrors the `sentin8-tls` client drives; the
 /// http-01 key authorization is captured in the bounded map at this
 /// point, ready for the upstream's validator fetch.
-async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Response {
+async fn relay_new_order(
+    state: &Arc<AppState>,
+    req: &NewOrderRequest,
+    workload: &str,
+) -> Response {
     let Some(identifier) = req.identifiers.first() else {
         return (StatusCode::BAD_REQUEST, "no identifiers").into_response();
     };
@@ -1589,7 +1687,9 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
     // so a failed-fetch retry loop that re-orders before finalize's
     // reuse can catch it drains both (found live: 1920 upstream orders
     // in one afternoon, the retry shape behind them).
-    if let Some((existing_id, _)) = find_reusable_cert(&state.config, &domain, "upstream") {
+    if let Some((existing_id, _)) =
+        find_reusable_cert_for(&state.config, &domain, "upstream", Some(workload))
+    {
         tracing::info!(domain = %domain, cert_id = %existing_id,
             "reuse-before-mint: external order served from the cached certificate (no upstream newOrder)");
         let order_id = Uuid::new_v4().to_string();
@@ -1609,6 +1709,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             finalize: format!("{base}/order/{order_id}/finalize"),
             certificate: Some(format!("{base}/cert/{existing_id}")),
             created_at: now_ts(),
+            workload: workload.to_string(),
         };
         let authz = AuthorizationRecord {
             id: authz_id.clone(),
@@ -1625,6 +1726,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
                 url: format!("{base}/challenge/{}", Uuid::new_v4()),
             }],
             order_id: Some(order_id.clone()),
+            workload: workload.to_string(),
         };
         let order_path = state.config.orders_dir().join(format!("{order_id}.json"));
         std::fs::write(&order_path, serde_json::to_string(&order).unwrap()).ok();
@@ -1748,6 +1850,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
         finalize: format!("{base}/order/{order_id}/finalize"),
         certificate: None,
         created_at: now_ts(),
+        workload: workload.to_string(),
     };
 
     // Store order with the relay state (is_proxy drives finalize routing).
@@ -1787,6 +1890,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             url: format!("{base}/challenge/{local_challenge_id}"),
         }],
         order_id: Some(order_id.clone()),
+        workload: workload.to_string(),
     };
     let authz_path = state
         .config
@@ -1847,7 +1951,7 @@ async fn relay_finalize_order(
     // per-domain-per-week, so a fleet restart burning a fresh LE order
     // for an existing valid leaf is the failure mode this prevents.
     if let Some((existing_id, _existing_domain)) =
-        find_reusable_cert(&state.config, &domain, "upstream")
+        find_reusable_cert_for(&state.config, &domain, "upstream", Some(&order.workload))
     {
         tracing::info!(domain = %domain, cert_id = %existing_id,
             "reuse-before-mint: external order returns the cached certificate");
@@ -1860,6 +1964,7 @@ async fn relay_finalize_order(
             finalize: order.finalize.clone(),
             certificate: Some(format!("{}/acme/cert/{}", state.issuer, cert_id_str)),
             created_at: order.created_at,
+            workload: order.workload.clone(),
         };
         let order_path = state.config.orders_dir().join(format!("{}.json", order.id));
         std::fs::write(&order_path, serde_json::json!({
@@ -1965,6 +2070,7 @@ async fn relay_finalize_order(
         finalize: order.finalize.clone(),
         certificate: Some(format!("{}/acme/cert/{cert_id}", state.issuer)),
         created_at: order.created_at,
+        workload: order.workload.clone(),
     };
     let order_path = state.config.orders_dir().join(format!("{order_id}.json"));
     let order_with_upstream = serde_json::json!({
@@ -2182,49 +2288,14 @@ fn mark_revoked(cert_dir: &std::path::Path, now: u64) {
     }
 }
 
-// ── RFC 7638 JWK thumbprint ────────────────────────────────────
-
-/// Compute the RFC 7638 thumbprint of a JWK: SHA-256 over the canonical
-/// JSON of the required key members (kty + the per-kty members), encoded
-/// base64url without padding.
-fn calculate_thumbprint(jwk: &serde_json::Value) -> Result<String, String> {
-    let kty = jwk
-        .get("kty")
-        .and_then(|v| v.as_str())
-        .ok_or("missing kty")?;
-    // The required member list is per key type (RFC 7638 §3.1-§3.3).
-    let required: &[&str] = match kty {
-        "EC" => &["crv", "kty", "x", "y"],
-        "RSA" => &["e", "kty", "n"],
-        "OKP" => &["crv", "kty", "x"],
-        _ => return Err(format!("unsupported kty: {kty}")),
-    };
-    // Lexicographic ordering per RFC 7638 §3.1: members sorted by
-    // codepoint, no whitespace, UTF-8.
-    let mut parts: Vec<String> = Vec::with_capacity(required.len());
-    for m in required {
-        let v = jwk
-            .get(m)
-            .ok_or_else(|| format!("missing required JWK member: {m}"))?;
-        parts.push(format!("\"{}\":{}", m, v));
-    }
-    let canonical = format!("{{{}}}", parts.join(","));
-    let digest = sha2::Sha256::digest(canonical.as_bytes());
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest))
-}
-
 /// The RFC 8555 directory (resource URLs built from the request Host).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AcmeDirectory {
     /// The newNonce resource URL.
     pub new_nonce: String,
-    /// The newAccount resource URL.
-    pub new_account: String,
     /// The newOrder resource URL.
     pub new_order: String,
-    /// The revokeCert resource URL.
-    pub revoke_cert: String,
     /// The keyChange resource URL.
     pub key_change: String,
 }

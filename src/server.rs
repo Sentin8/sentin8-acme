@@ -35,14 +35,12 @@ pub fn router_with_shed(
         // ── ACME protocol endpoints (RFC 8555) ──
         .route("/acme/directory", get(acme::directory_handler))
         .route("/acme/new-nonce", axum::routing::any(acme::new_nonce))
-        .route("/acme/new-account", post(acme::new_account))
         .route("/acme/new-order", post(acme::new_order))
         .route("/acme/authz/{id}", get(acme::get_authz))
         .route("/acme/challenge/{id}", post(acme::challenge_ready))
         .route("/acme/order/{id}", get(acme::get_order))
         .route("/acme/order/{id}/finalize", post(acme::finalize_order))
         .route("/acme/cert/{id}", get(acme::get_cert))
-        .route("/acme/revoke-cert", post(acme::revoke_cert))
         // ── HTTP-01 challenge serving (DESIGN §4.3; the proxy's :80
         //    listener forwards here; unauthenticated by RFC 8555 §8.1 -
         //    the token is the capability) ──
@@ -329,13 +327,30 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
         }
     };
 
-    let state = Arc::new(AppState::with_state(
+    // The workload registry map (design §3.1 rule 8): the issuance gate
+    // refuses a workload whose record is `enabled=false`. Fail-open at boot
+    // like the exposure map - the TTL refresh heals an unreachable Valkey.
+    let workloads = match sentin8::auth::workload_registry::WorkloadMap::boot_load("sentin8:acme").await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "acme: workload registry unavailable at boot - the TTL refresh heals within 30s"
+            );
+            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("sentin8:acme")
+        }
+    };
+
+    let mut state = AppState::with_state(
         config,
         ca,
         pool.clone(),
         Some(policy_engine),
         exposure,
-    ));
+    );
+    state.workloads = workloads;
+    let state = Arc::new(state);
 
     // Traffic metrics - count inbound requests and publish to the same
     // Valkey channel proxy uses (`stat:metrics:tls`) so captain's CALLS
@@ -359,13 +374,26 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
         });
     }
 
-    let app = build_router_with_openapi(state, counter);
-
     let tls = sentin8::tls::Sentin8Tls::builder()
         .service_identity("sentin8:acme")
         .bootstrap_cert(&acme_hostname, cert_pem, key_pem)
         .build()
         .await?;
+
+    // (design §3.1 rule 1): the issuance routes authenticate the
+    // caller by its verified workload client certificate. That identity
+    // rides the `X-Sentin8-Client-Cert-Subject` header the TLS context
+    // middleware injects from the handshake's peer certificate - acme boots
+    // custom (not via the shell), so it must apply the same layer the shell
+    // applies or the issuance identity is never present.
+    let app = build_router_with_openapi(state, counter).layer(
+        axum::middleware::from_fn_with_state(
+            sentin8::tls::ContextMiddlewareState {
+                resolver: tls.host_context_resolver(),
+            },
+            sentin8::tls::context_middleware,
+        ),
+    );
 
     // DBX producer relay (RS §3 D1): drain the LOCAL `acme.outbox` to Bus
     // `POST /v1/produce` (M2M, `sentin8:acme:producer` workload, scope

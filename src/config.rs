@@ -24,6 +24,33 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// Characters a record identifier may contain: ASCII letters, digits,
+/// underscore, hyphen, up to 64 characters.
+pub fn is_safe_record_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Build a record path under `dir` for `name`, refusing names that are not
+/// safe record identifiers and paths that do not stay inside `dir`
+/// (DESIGN.md §4, invariant 11).
+pub fn safe_record_path(dir: &std::path::Path, name: &str) -> Result<(String, PathBuf), String> {
+    let base = name.strip_suffix(".json").unwrap_or(name);
+    if !is_safe_record_id(base) {
+        return Err(format!("invalid record identifier {name:?}"));
+    }
+    let path = dir.join(name);
+    // Defense in depth: the component check above already rejects `..`,
+    // separators and absolute paths; this asserts the join stayed inside.
+    if path.parent() != Some(dir) {
+        return Err(format!("record identifier {name:?} escapes its directory"));
+    }
+    Ok((base.to_string(), path))
+}
+
 /// Acme runtime configuration, sourced from environment variables set by
 /// captain (`SENTIN8_ACME_*`).
 #[derive(Debug, Clone)]
@@ -248,6 +275,16 @@ impl AcmeConfig {
         self.certs_dir().join(cert_id)
     }
 
+    /// Directory of one certificate, refusing an identifier that is not a
+    /// safe record name (DESIGN.md §4, invariant 11).
+    pub fn safe_cert_dir(&self, cert_id: &str) -> Result<PathBuf, String> {
+        let (name, path) = safe_record_path(&self.certs_dir(), cert_id)?;
+        if name != cert_id {
+            return Err(format!("invalid certificate id {cert_id:?}"));
+        }
+        Ok(path)
+    }
+
     /// Certificate PEM path for a cert id.
     pub fn cert_path(&self, cert_id: &str) -> PathBuf {
         self.cert_dir(cert_id).join("cert.pem")
@@ -261,6 +298,19 @@ impl AcmeConfig {
     /// Issuance metadata path for a cert id.
     pub fn cert_meta_path(&self, cert_id: &str) -> PathBuf {
         self.cert_dir(cert_id).join("metadata.json")
+    }
+
+    /// Order record path for an order id, refusing a non-record identifier.
+    pub fn safe_order_path(&self, order_id: &str) -> Result<PathBuf, String> {
+        safe_record_path(&self.orders_dir(), &format!("{order_id}.json"))
+            .map(|(_, p)| p)
+    }
+
+    /// Authorization record path for an authz id, refusing a non-record
+    /// identifier.
+    pub fn safe_authz_path(&self, authz_id: &str) -> Result<PathBuf, String> {
+        safe_record_path(&self.orders_dir(), &format!("authz-{authz_id}.json"))
+            .map(|(_, p)| p)
     }
 
     /// Path to the upstream ACME account file (for external domain proxying).

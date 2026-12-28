@@ -29,6 +29,8 @@ pub mod config;
 pub mod dns01;
 /// Infrastructure TLS materialization (offline `--ensure-infra-tls` mode).
 pub mod infra_tls;
+/// Certificate issuance identity and entitlement (design §3.1).
+pub mod issuance;
 /// OpenAPI spec assembly.
 pub mod openapi;
 

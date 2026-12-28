@@ -22,6 +22,18 @@ mod tests {
 
     /// Install the Graviola PQ crypto provider once - reqwest panics with
     /// "No provider set" when a client is built without one.
+    /// A client-certificate subject header naming `workload` - the TLS
+    /// layer's injection the issuance routes authenticate against
+    /// (design §3.1 rule 1).
+    fn headers_with_workload(workload: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            "x-sentin8-client-cert-subject",
+            format!("m2m-{workload}").parse().unwrap(),
+        );
+        h
+    }
+
     fn install_provider() {
         use std::sync::Once;
         static ONCE: Once = Once::new();
@@ -1608,7 +1620,7 @@ mod tests {
             // metadata's source field, not the actual signature).
             let ca_family = CaFamily::ensure(&config).unwrap();
             let (leaf_pem, key_pem) = ca_family
-                .sign_leaf("example.local.sentin8.dev", &["example.local.sentin8.dev".to_string()], 90)
+                .sign_leaf("acme.local", &["acme.local".to_string()], 90)
                 .unwrap();
             let cache_id = "reuse-seed-cert";
             let cert_dir = config.cert_dir(cache_id);
@@ -1620,7 +1632,7 @@ mod tests {
                 .unwrap()
                 .as_secs();
             let meta = serde_json::json!({
-                "domain": "example.local.sentin8.dev",
+                "domain": "acme.local",
                 "pq_mode": sentin8::config::pq_mode(),
                 "issued_at": now,
                 "expires_at": now + 86400,
@@ -1630,6 +1642,9 @@ mod tests {
                 // the provenance stamp the reuse scan keys on -
                 // must name the directory this config is pointed at.
                 "issuer": format!("upstream:{}", config.issuer_env()),
+                // reuse is scoped by workload - the leaf answers
+                // only the workload that ordered it (design §3.1 rule 4).
+                "workload": "sentin8-acme-tls",
             });
             std::fs::write(config.cert_meta_path(cache_id), meta.to_string()).unwrap();
 
@@ -1645,7 +1660,7 @@ mod tests {
             let req = NewOrderRequest {
                 identifiers: vec![Identifier {
                     id_type: "dns".into(),
-                    value: "example.local.sentin8.dev".into(),
+                    value: "acme.local".into(),
                 }],
                 notBefore: None,
                 notAfter: None,
@@ -1654,6 +1669,7 @@ mod tests {
             };
             let resp = sentin8_acme_server::acme::new_order(
                 axum::extract::State(state.clone()),
+                headers_with_workload("sentin8-acme-tls"),
                 axum::Json(req),
             )
             .await;
@@ -1714,6 +1730,7 @@ mod tests {
             };
             let resp = sentin8_acme_server::acme::new_order(
                 axum::extract::State(state.clone()),
+                headers_with_workload("sentin8-acme-tls"),
                 axum::Json(req),
             )
             .await;
