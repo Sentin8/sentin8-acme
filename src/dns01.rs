@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Acme
 // SPDX-License-Identifier: Apache-2.0
 
-//! DNS-01 challenge automation (CERTWILD-1, acme DESIGN.md §4.2b).
+//! DNS-01 challenge automation (acme DESIGN.md §4.2b).
 //!
 //! Wildcard identifiers (`*.{env_domain}`) cannot be validated by
 //! HTTP-01 - RFC 8555 §8.4 requires the DNS-01 challenge, whose proof

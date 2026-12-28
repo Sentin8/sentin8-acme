@@ -58,7 +58,7 @@ pub struct UpstreamOrder {
     pub certificate: Option<String>,
 }
 
-/// The challenge type an external order drives (CERTWILD-1, DESIGN
+/// The challenge type an external order drives (DESIGN
 /// §4.2b): selected by identifier shape - a wildcard identifier routes
 /// to DNS-01 (HTTP-01 cannot validate the covered name's nonexistent
 /// HTTP endpoint), a plain hostname keeps HTTP-01.
@@ -107,7 +107,7 @@ pub struct UpstreamClient {
     directory_url: String,
     contact: String,
     account_path: std::path::PathBuf,
-    /// CERTENV-1 migration source: the pre-namespacing account file that
+    /// migration source: the pre-namespacing account file that
     /// sat at the mode root (`{data_dir}/upstream-account.json`), plus the
     /// hand-parked `upstream-account.staging.json` an earlier directory
     /// switch left behind. Read only when `account_path` is absent; the
@@ -121,10 +121,10 @@ pub struct UpstreamClient {
     /// `/.well-known/acme-challenge/{token}` route (DESIGN §4.3). The
     /// value carries the capture instant - the eviction bound is
     /// retention-time first (the validator's scheduling window), the
-    /// hard count cap second (RIGMODE-1 eviction finding).
+    /// hard count cap second (eviction finding).
     pub challenge_tokens:
         std::sync::Arc<tokio::sync::RwLock<std::collections::HashMap<String, (std::time::Instant, String)>>>,
-    /// The DNS-01 provider (CERTWILD-1, DESIGN §4.2b) - present only when
+    /// The DNS-01 provider (DESIGN §4.2b) - present only when
     /// a provider profile is configured; a wildcard order without it is
     /// rejected at new-order (fail-closed).
     pub dns: Option<std::sync::Arc<crate::dns01::CloudflareDns>>,
@@ -197,13 +197,13 @@ fn set_0600(path: &std::path::Path) {
 /// (base64url of the SHA-256 over the canonical JWK), ONE hash total.
 /// The earlier double-hash form (sha256 over the thumbprint STRING)
 /// mismatched LE's validator live - LE expected `<token>.pLA8...` and
-/// got the extra-hashed `<token>.u3SK...` (CERTTIER-1 public-mode run,
+/// got the extra-hashed `<token>.u3SK...` (public-mode run,
 /// 2026-11-20).
 fn key_authorization(token: &str, key: &p256::ecdsa::SigningKey) -> String {
     format!("{token}.{}", jwk_thumbprint(key))
 }
 
-/// Captured-token retention (RIGMODE-1 eviction finding). The plain
+/// Captured-token retention (eviction finding). The plain
 /// FIFO cap was NOT enough: the fleet's re-order loop (a service whose
 /// cert fetch fails re-orders every backoff cycle) cycles 256 slots
 /// within minutes, so a challenge token LE validates minutes after the
@@ -256,7 +256,7 @@ impl UpstreamClient {
             .use_preconfigured_tls(tls)
             .build()
             .map_err(|e| format!("http client: {e}"))?;
-        // DNS-01 provider (CERTWILD-1): built only for a known provider
+        // DNS-01 provider built only for a known provider
         // name; an unknown name fails the boot (a typo silently
         // degrading wildcard orders to reject-at-new-order hides the
         // misconfiguration).
@@ -290,7 +290,7 @@ impl UpstreamClient {
     }
 
     /// Adopt a pre-namespacing account file into this client's issuer
-    /// directory (CERTENV-1), returning it on success.
+    /// directory, returning it on success.
     ///
     /// The ACCOUNT KEY is directory-agnostic (an ES256 private key), but
     /// the KID is not: it carries the directory that issued it
@@ -342,7 +342,7 @@ impl UpstreamClient {
                         from = %legacy.display(),
                         to = %self.account_path.display(),
                         kid = %acct.kid,
-                        "acme: adopted legacy upstream account into its issuer environment (CERTENV-1)"
+                        "acme: adopted legacy upstream account into its issuer environment"
                     );
                     return Some(acct);
                 }
@@ -393,7 +393,7 @@ impl UpstreamClient {
 
     /// Load or register the upstream account (idempotent across boots; the
     /// key + kid persist at `{data_dir}/upstream/{env}/account.json`, 0600 -
-    /// CERTENV-1 keeps one account per issuer environment).
+    /// keeps one account per issuer environment).
     async fn ensure_account(&self) -> Result<UpstreamAccount, UpstreamError> {
         if let Some(acct) = self.account.read().await.clone() {
             return Ok(acct);
@@ -404,7 +404,7 @@ impl UpstreamClient {
                 return Ok(acct);
             }
         }
-        // CERTENV-1 migration: the account file predates issuer
+        // migration: the account file predates issuer
         // namespacing, so it sits at the mode root. Adopt it ONLY when its
         // kid names the directory this client is configured against -
         // adopting a foreign kid would reproduce the exact permanent
@@ -610,7 +610,7 @@ impl UpstreamClient {
     }
 
     /// Submit a newOrder for the identifier. The challenge type is
-    /// selected by identifier shape (CERTWILD-1, DESIGN §4.2b): a
+    /// selected by identifier shape (DESIGN §4.2b): a
     /// wildcard routes to DNS-01 (TXT published through the provider),
     /// a plain hostname keeps HTTP-01 (the key authorization is captured
     /// into the bounded challenge map for the proxy's :80 listener).
@@ -771,10 +771,10 @@ impl UpstreamClient {
     /// CA "begin validating". An empty-STRING payload (POST-as-GET,
     /// RFC §6.3) only READS the challenge - the CA answers 200 with the
     /// still-pending challenge object and NEVER starts its validator
-    /// (found live, CERTTIER-1 public-mode run 2026-11-20: two orders
+    /// (found live, public-mode run 2026-11-20: two orders
     /// stayed `pending` for 40+ minutes with the token proven servable
     /// from three continents, until the payload form was corrected;
-    /// the earlier RIGMODE-1 note that `{}` 400s was an
+    /// the earlier note that `{}` 400s was an
     /// over-generalized fix - the {} 400 it observed belonged to the
     /// POST-as-GET resources, not the challenge response).
     pub async fn notify_challenge(&self, challenge_url: &str) -> Result<(), UpstreamError> {
@@ -802,7 +802,7 @@ impl UpstreamClient {
     /// the CSR. Submitting against a `pending` order is a guaranteed
     /// `orderNotReady` 403 whose error path would otherwise drop the
     /// challenge proof while the validator still needs it (found live,
-    /// CERTTIER-1 public-mode run 2026-11-20).
+    /// public-mode run 2026-11-20).
     pub async fn finalize(
         &self,
         order: &UpstreamOrder,
@@ -892,7 +892,7 @@ impl UpstreamClient {
     /// commonly takes 10-60s (multi-perspective validation fleets), so
     /// the window must cover a FULL validation cycle - 120 attempts at
     /// 500ms (60s) - not the original 10s ceiling, which turned a healthy
-    /// external mint into `poll: exhausted attempts` (RIGMODE-1).
+    /// external mint into `poll: exhausted attempts`.
     pub async fn poll_order(&self, order: &UpstreamOrder) -> Result<UpstreamOrder, UpstreamError> {
         for _ in 0..120 {
             let resp = self.post_kid_empty_payload(&order.url).await?;

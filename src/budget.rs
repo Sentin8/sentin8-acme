@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Outbound issuance budget - the flood valve on the upstream CA
-//! (CERTBUDGET-1, acme DESIGN §4.2c).
+//! (acme DESIGN §4.2c).
 //!
 //! The exposure map decides WHICH names may be publicly signed; it does
 //! not bound HOW MANY orders actually leave the box. That bound matters
@@ -329,7 +329,7 @@ async fn cooldown_remaining(valkey_url: &str, workload: &str) -> Option<u64> {
     None
 }
 
-/// Record that the upstream answered `rateLimited` (CERTBUDGET-1).
+/// Record that the upstream answered `rateLimited`.
 ///
 /// Parks ALL upstream ordering for `retry_after` seconds. Called from the
 /// relay's error path when the problem type names the rate-limit error -

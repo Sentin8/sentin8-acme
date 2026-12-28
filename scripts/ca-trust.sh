@@ -111,7 +111,7 @@ refresh_bundle() {
   say "  bundle refreshed"
 }
 
-# The acme data dir root, before per-mode scoping (PQCA-1).
+# The acme data dir root, before per-mode scoping.
 acme_base_dir() {
   if [ -n "${SENTIN8_ACME_DATA_DIR:-}" ]; then
     printf '%s' "$SENTIN8_ACME_DATA_DIR"

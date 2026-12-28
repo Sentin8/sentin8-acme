@@ -93,11 +93,11 @@ graph TD
   `external` in the published exposure map - anything else external is
   rejected (the platform CA never signs an unproven public name, and no
   name is ever relayed by fallthrough). Every upstream order additionally
-  passes the outbound issuance budget (CERTBUDGET-1): `3`/hostname/24h,
+  passes the outbound issuance budget `3`/hostname/24h,
   `30`/hour, `40`/week, all configurable and all below Let's Encrypt's own
   limits, so a retry storm cannot drain the shared 50-per-registered-domain
   weekly allowance.
-- **Certificate tiers - the browser-edge boundary (CERTTIER-1).** Public
+- **Certificate tiers - the browser-edge boundary.** Public
   trust is needed only where an UNMANAGED browser terminates the handshake -
   a browser population that cannot be enrolled into the platform root:
   tenant OP surfaces, per-app BFFs, tenant admin UIs, storefronts. The
@@ -114,7 +114,7 @@ graph TD
   tokens served through the proxy's :80 listener
   (`SENTIN8_PROXY_HTTP_PORT`) so the upstream can validate control.
   Wildcard identifiers route to the DNS-01 challenge instead
-  (CERTWILD-1): the `_acme-challenge` TXT record publishes and clears
+   the `_acme-challenge` TXT record publishes and clears
   through a DNS provider API profile (`SENTIN8_ACME_DNS_PROVIDER`,
   `SENTIN8_ACME_DNS_API_TOKEN`, `SENTIN8_ACME_DNS_ZONE` - a wildcard
   order without a provider is rejected fail-closed, never relayed). The
@@ -147,7 +147,7 @@ graph TD
   PEM bytes of both. The rcgen objects are *reconstructions* used only as
   issuers when signing; the stored PEM bytes carry the real signatures and
   are what gets served or installed. Subject names are mode-derived
-  (`ca_subject_common_names()`, PQCA-3): `CN=Sentin8 {Mode} Root CA` for
+  (`ca_subject_common_names()`): `CN=Sentin8 {Mode} Root CA` for
   the root (no OU, per the CABF root profile) and
   `CN=Sentin8 {Mode} Intermediate CA, OU=Sentin8:ACME` for the
   intermediate - one name per PQ mode, shared by the classical and PQ
@@ -177,18 +177,18 @@ graph TD
   §3.2). `make infra-tls` runs this mode before `make infra-up`: the
   TLS-only data planes cannot boot without their server leaves, and the
   operator identities must exist before the first enroll. The mint is
-  family-aware (PQCA-2): under `classical` the leafs mint through the
+  family-aware under `classical` the leafs mint through the
   ECDSA chain, under `hybrid`/`exclusive` through the PQ chain
   (`ensure_ca_family` dispatches), and a still-valid leaf of the wrong
   signature family is re-minted, never reused.
-- **Offline CA mint (`--ensure-ca`, CAMINT-1).** The binary also serves
+- **Offline CA mint (`--ensure-ca`).** The binary also serves
   as the operator's CA-plane CLI: `make ca-tls` (or
   `sentin8-acme --ensure-ca --modes=classical,hybrid,exclusive`)
   pre-stages the root + intermediate for every PQ mode in one shot.
-  CA stores are per-mode directory scoped (PQCA-1), so multi-mode ensure
+  CA stores are per-mode directory scoped, so multi-mode ensure
   is safe; `--ensure-infra-tls` stays active-mode only (the infra leafs
   are singletons at fixed paths).
-- **System trust install (`scripts/ca-trust.sh`, CATRUST-1).** Publishes
+- **System trust install (`scripts/ca-trust.sh`).** Publishes
   the platform CA into the OS and NSS trust stores: the root AND the
   intermediate, for all three families (`install`, or `install <mode>` for
   one), with `status` and `uninstall` alongside. The boot-time install
@@ -258,7 +258,7 @@ graph TD
   - The Intermediate CA MUST always be served from the stored PEM bytes
     (signed by Root); the rcgen reconstruction would break every
     client-side chain verification.
-  - CA subjects are mode-namespaced (PQCA-3): the root CN carries the
+  - CA subjects are mode-namespaced the root CN carries the
     mint mode and NO OU (CABF BR 7.1.2.10.2); the intermediate CN
     carries the mint mode plus `OU=Sentin8:ACME`. Two distinct CA
     certificates never share one subject.

@@ -4,9 +4,10 @@
 # SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Acme
 # SPDX-License-Identifier: Apache-2.0
 #
-# migrate-certenv-1.sh - one-time layout move for CERTENV-1.
+# migrate-certenv-1.sh - one-time layout move for the cert environment.
 #
-# CERTENV-1 namespaces every issuer-scoped store by the upstream issuer
+# The cert environment namespaces every issuer-scoped store by the upstream
+# issuer
 # environment (local | staging | production | custom-{host}), so a directory
 # switch can never serve a leaf, or present an account kid, that belongs to
 # another directory. This script performs the ONE piece that cannot be done
@@ -75,7 +76,7 @@ esac
 CACHE_ROOT="$SECRETS_DIR/tls-certs/$PQ_MODE"
 ROOT_CA="$ACME_BASE/$PQ_MODE/ca/root-ca.crt"
 
-echo "CERTENV-1 leaf-cache migration"
+echo "cert-environment leaf-cache migration"
 echo "  pq mode      : $PQ_MODE"
 echo "  cache root   : $CACHE_ROOT"
 echo "  platform CA  : $ROOT_CA"

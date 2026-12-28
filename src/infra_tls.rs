@@ -36,10 +36,10 @@ use crate::ca::CaFamily;
 use crate::config::AcmeConfig;
 
 /// Ensure the CA hierarchy (root + intermediate) for each requested mode
-/// - the `--ensure-ca` operator surface (CAMINT-1). Default is the
+/// - the `--ensure-ca` operator surface. Default is the
 /// ACTIVE mode; `--modes=classical,hybrid,exclusive` pre-stages every
 /// family in one shot. Multi-mode is safe because CA material is
-/// per-mode directory scoped (PQCA-1): one mode's ensure never touches
+/// per-mode directory scoped one mode's ensure never touches
 /// another's store. Idempotent per mode (`CaFamily::ensure_mode` is
 /// load-if-exists, else mint). Offline: no network, no database, no
 /// trust-store install (the running acme service owns that at boot).
@@ -106,7 +106,7 @@ fn scope_config_to_mode(config: &AcmeConfig, mode: &str) -> Result<AcmeConfig, S
 /// DB/Valkey/auth URLs) are inert placeholders - this mode touches no
 /// network and no database, so they are never read.
 pub fn offline_config() -> AcmeConfig {
-    // PQCA-1: same per-mode derivation as AcmeConfig::from_env - the
+    // same per-mode derivation as AcmeConfig::from_env - the
     // offline (infra-tls) mint MUST target the same mode dir the running
     // service reads, or the infra leaves and the service leaves would
     // diverge between stores.
@@ -204,19 +204,19 @@ pub fn ensure_infra_tls(
         .map(|p| p.join("acme-ca"))
         .unwrap_or_else(|| dir.join("acme-ca"));
     std::fs::create_dir_all(&ca_dir).map_err(|e| format!("create {}: {e}", ca_dir.display()))?;
-    // ENSURE THE CA HIERARCHY FIRST (PQCA-1): the per-mode data dir starts
+    // ENSURE THE CA HIERARCHY FIRST the per-mode data dir starts
     // empty on a fresh tree - the ensure mints the root + intermediate when
     // absent and returns them loaded. Without this the raw reads below fail
     // before any leaf mint path can run (the chicken-and-egg of the per-mode
     // split: the CLI pre-mint runs BEFORE the acme service ever boots).
     //
-    // PQCLIENT-2: the infra plane mints through the ACTIVE mode's family
+    // the infra plane mints through the ACTIVE mode's family
     // (classical → ECDSA, hybrid/exclusive → the PQ chain). The Rust
     // client plane presenting these keys can do PQ TLS: the sqlx
     // PostgreSQL transport is native-tls (system OpenSSL 3.5.x, which
     // parses ML-DSA-65 client keys and verifies ML-DSA chains -
     // live-verified), and every rustls surface runs the platform's
-    // pure-Rust PQ provider (PQCLIENT-1). The chain copy publishes the
+    // pure-Rust PQ provider. The chain copy publishes the
     // ACTIVE family's chain so it chains the leafs this pass mints.
     let family = crate::ca::CaFamily::ensure(config)?;
     std::fs::write(
@@ -353,7 +353,7 @@ fn m2m_identity_dir() -> PathBuf {
     PathBuf::from(sentin8::config::m2m_credentials_dir())
 }
 
-/// The infra plane's CA family - the ACTIVE mode's family (PQCLIENT-2:
+/// The infra plane's CA family - the ACTIVE mode's family (
 /// the sqlx transport is native-tls, system OpenSSL 3.5.x, so the client
 /// plane presents ML-DSA keys and verifies ML-DSA chains; every infra
 /// mint site resolves through this one function, never an ad-hoc family
@@ -365,7 +365,7 @@ fn infra_ca_family(config: &AcmeConfig) -> Result<CaFamily, String> {
 /// Mint a named leaf when missing/exiring; return its cert path + whether
 /// a fresh mint happened. `sans` may be empty for client-only leaves
 /// (the classical leaf builder falls back to the CN; client-auth
-/// verification uses the CN). PQCLIENT-2: the mint goes through the
+/// verification uses the CN).: the mint goes through the
 /// ACTIVE mode's family and the reuse predicate is family-checked - a
 /// still-valid leaf of the wrong signature family (a stale leaf minted
 /// under another mode) is re-minted, never served.
@@ -379,7 +379,7 @@ fn ensure_leaf(
     let cert_path = dir.join(format!("{base}.crt"));
     let key_path = dir.join(format!("{base}.key"));
     // Read the leaf's ISSUER DN (the family marker) and compare it
-    // against the CONFIG's intermediate. PQCLIENT-2: the config is the
+    // against the CONFIG's intermediate.: the config is the
     // ACTIVE mode's (the offline mint's per-mode derivation), so the
     // comparison is against the active family's intermediate - a leaf
     // issued by any other family (e.g. a stale classical leaf under

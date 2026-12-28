@@ -18,14 +18,14 @@ pub mod acme;
 /// Admin UI (SDUI) handlers.
 pub mod admin_ui;
 /// Outbound issuance budget - the flood valve on the upstream CA
-/// (CERTBUDGET-1, acme DESIGN.md §4.2c).
+/// (acme DESIGN.md §4.2c).
 pub mod budget;
 /// CA hierarchy generation and leaf signing.
 pub mod ca;
 /// Environment configuration.
 pub mod config;
 /// DNS-01 challenge automation - TXT publish/clear through a bounded
-/// DNS provider set (CERTWILD-1, acme DESIGN.md §4.2b).
+/// DNS provider set (acme DESIGN.md §4.2b).
 pub mod dns01;
 /// Infrastructure TLS materialization (offline `--ensure-infra-tls` mode).
 pub mod infra_tls;

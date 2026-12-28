@@ -71,7 +71,7 @@ mod tests {
         }
     }
 
-    /// [`mk_config`] scoped to a NAMED mode - the PQCA-3 contract: the
+    /// [`mk_config`] scoped to a NAMED mode - the contract: the
     /// store's mode segment (the data dir's last component) names the
     /// hierarchy, independent of the process env (the `ensure --modes`
     /// path pins the dir while the env holds another).
@@ -155,7 +155,7 @@ mod tests {
         }
     }
 
-    /// PQCA-3 - CA subjects are namespaced by the STORE's mode (the data
+    /// - CA subjects are namespaced by the STORE's mode (the data
     /// dir's mode segment, NOT the process env), the intermediate carries
     /// `OU=Sentin8:ACME`, the root carries NO OU, and every CA subject
     /// carries `C=CA`. Pinned to a non-default mode to prove the CN
@@ -220,7 +220,7 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// PQCA-3 load-path fidelity: a hierarchy minted under one mode keeps
+    /// load-path fidelity: a hierarchy minted under one mode keeps
     /// its on-disk subject when the ACTIVE mode changes later - the rcgen
     /// issuer reconstruction PARSES the DN from the stored cert (never
     /// re-derives), so a leaf signed after the flip carries an issuer DN
@@ -263,7 +263,7 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// PQCA-3 companion for the PQ chain - the same naming contract on the
+    /// companion for the PQ chain - the same naming contract on the
     /// SLH-DSA root / ML-DSA-65 intermediate (`hybrid`/`exclusive` mints).
     /// Pins `exclusive` (the platform default) so the PQ builder path is
     /// exercised: the root subject MUST satisfy the CABF root profile
@@ -322,7 +322,7 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// CAMINT-1 - the family dispatch routes by the ACTIVE mode: the
+    /// - the family dispatch routes by the ACTIVE mode: the
     /// classical variant under `classical`, the PQ variant under
     /// `exclusive`, and a PQ leaf is an END-ENTITY (Subscriber profile:
     /// `BasicConstraints ca:false`) - never the Subordinate CA profile.
@@ -392,7 +392,7 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// CAMINT-1 - the leaf reuse predicate is family-checked: a minted
+    /// - the leaf reuse predicate is family-checked: a minted
     /// leaf of one family fails the check after a posture flip, so the
     /// infra mint re-materializes instead of serving an unchainable leaf.
     #[test]
@@ -432,7 +432,7 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// CAMINT-1 - `ensure_ca` addresses every mode's store independently:
+    /// - `ensure_ca` addresses every mode's store independently:
     /// the full three-mode run materializes three hierarchies, and a
     /// second run reuses them (idempotent).
     #[test]
@@ -545,7 +545,7 @@ mod tests {
         assert!(!config.may_order_external());
     }
 
-    /// The full decision matrix (TLS-EXPOSURE-1): force_internal x
+    /// The full decision matrix force_internal x
     /// upstream presence. Exactly ONE cell permits a public order.
     #[test]
     fn exposure_decision_matrix() {
@@ -574,7 +574,7 @@ mod tests {
     /// A hostname the operator never declared must never reach a public CA,
     /// regardless of either env switch.
     ///
-    /// CERTENV-1: the issuer environment is derived from the directory URL,
+    /// the issuer environment is derived from the directory URL,
     /// so the account path, the provenance stamp and the leaf cache all move
     /// together on a switch.
     #[test]
@@ -657,7 +657,7 @@ mod tests {
         install_provider();
         let config = mk_config();
         // The challenge kind is decided by IDENTIFIER SHAPE, never a knob
-        // (CERTWILD-1, DESIGN §4.2b).
+        // (DESIGN §4.2b).
         assert!(config.requires_dns01("*.prod.ibank.example.com"));
         assert!(!config.requires_dns01("auth.prod.ibank.example.com"));
         // A partial DNS profile is fail-closed as if absent.
@@ -683,7 +683,7 @@ mod tests {
     // we test the pure helper functions and the certificate metadata
     // scanning logic that don't need a pool. The full SDUI endpoint
     // round-trip is validated by the e2e-ts suites (see
-    // `sentin8/e2e-ts/BACKLOG.md` E2E-UI-13).
+    // `sentin8/e2e-ts/BACKLOG.md`).
 
     #[test]
     fn admin_ui_certificates_dir_empty() {
@@ -1109,7 +1109,7 @@ mod tests {
             assert_eq!(kind, sentin8_acme_server::upstream::ChallengeKind::Http01);
             // The http-01 key authorization is captured and servable
             // (the value carries its capture instant - the retention
-            // bound's eviction key, RIGMODE-1).
+            // bound's eviction key).
             let captured = client.challenge_tokens.read().await.clone();
             let ka = &captured
                 .get("mock-http01-token")
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn upstream_dns01_wildcard_relay_via_mock_directory() {
         install_provider();
-        // CERTWILD-1 (DESIGN §4.2b): a wildcard order selects the dns-01
+        // (DESIGN §4.2b): a wildcard order selects the dns-01
         // challenge by identifier shape, publishes the TXT record through
         // the provider API, never captures an http-01 token, and clears
         // the record at forget_token. The mock directory offers a dns-01
@@ -1503,7 +1503,7 @@ mod tests {
     #[test]
     fn order_site_reuse_skips_upstream_relay() {
         install_provider();
-        // CERTTIER-2 (DESIGN §4.0a): a cached live upstream leaf short-
+        // (DESIGN §4.0a): a cached live upstream leaf short-
         // circuits a NEW external order at the ORDER site - the mock
         // /new-account and /new-order endpoints are counters that must
         // stay at ZERO when a repeat order arrives. Proves the
@@ -1627,7 +1627,7 @@ mod tests {
                 "serial": cache_id,
                 "revoked": false,
                 "source": "upstream",
-                // CERTENV-1: the provenance stamp the reuse scan keys on -
+                // the provenance stamp the reuse scan keys on -
                 // must name the directory this config is pointed at.
                 "issuer": format!("upstream:{}", config.issuer_env()),
             });
@@ -1745,7 +1745,7 @@ mod tests {
         });
     }
 
-    /// CERTENV-1: a leaf minted against one upstream directory must never
+    /// a leaf minted against one upstream directory must never
     /// satisfy an order placed against another - and a LEGACY record
     /// (no `issuer` field) must not silently match every directory either.
     ///
@@ -1819,7 +1819,7 @@ mod tests {
         );
 
         // (c) a LOCAL order never consumes an upstream leaf in either
-        // direction (RIGMODE-1 source filter, unchanged).
+        // direction (source filter, unchanged).
         assert!(find_reusable_cert(&config, "example.dev", "local").is_none());
 
         std::fs::remove_dir_all(&config.data_dir).ok();

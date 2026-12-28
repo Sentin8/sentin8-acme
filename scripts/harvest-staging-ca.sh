@@ -64,7 +64,7 @@ ACME_BASE="${SENTIN8_ACME_DATA_DIR:-${SENTIN8_STATE_DIR:-/var/lib/sentin8}/tls}"
 PQ_MODE="${SENTIN8_TLS_PQ_MODE:-exclusive}"
 CERTS="$ACME_BASE/$PQ_MODE/certificates"
 
-# CERTENV-1: scope the pick to the issuer environment the fleet is
+# scope the pick to the issuer environment the fleet is
 # configured against RIGHT NOW. The store also holds leaves from other
 # directories (a previous production run, a staging experiment), and
 # harvesting the wrong one imports a CA that signed nothing in this run -
@@ -107,7 +107,7 @@ for meta_path in glob.glob(os.path.join(certs_dir, "*", "metadata.json")):
         continue
     if meta.get("source") != "upstream":
         continue
-    # CERTENV-1 stamp; a legacy record (no `issuer`) predates the field and
+    # stamp; a legacy record (no `issuer`) predates the field and
     # was minted by production, so it must NOT satisfy a staging pick.
     stamp = meta.get("issuer") or "upstream:production"
     if env_word and stamp != f"upstream:{env_word}":

@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Acme
 // SPDX-License-Identifier: Apache-2.0
 
-//! Post-quantum CA hierarchy (PQCA-2, acme DESIGN "CA families per mode").
+//! Post-quantum CA hierarchy (acme DESIGN "CA families per mode").
 //!
 //! The PQ cert families (`hybrid`, `exclusive`) mint a post-quantum
 //! *signature* chain:
@@ -22,7 +22,7 @@
 //! `ml-dsa` and `slh-dsa` provide those, so the mint is pure Rust with no
 //! OpenSSL dependency.
 //!
-//! The minted PEMs land in the per-mode data dir (PQCA-1):
+//! The minted PEMs land in the per-mode data dir 
 //! `{SENTIN8_ACME_DATA_DIR}/{pq_mode}/ca/...`. Consumers that must parse
 //! these certs need PQ awareness (OpenSSL 3.5+, or the platform's own
 //! verifier) - the split-CA posture documents which consumers stay on the
@@ -145,7 +145,7 @@ impl PqCaHierarchy {
     /// intermediate. Returns `(chain_pem = leaf + intermediate, key_pem)`.
     /// End-entity: the CABF Subscriber profile (`ca:false`,
     /// `DigitalSignature`, EKU `serverAuth` + `ClientAuth`) - never the
-    /// Subordinate CA profile (CAMINT-1).
+    /// Subordinate CA profile.
     pub fn sign_leaf(
         &self,
         common_name: &str,
@@ -255,7 +255,7 @@ fn build_intermediate_cert(
 /// EKU `serverAuth` (+ `clientAuth`, the one leaf serves both planes for
 /// infra material; `--infra-sans` leafs are dialed as both). Never the
 /// `Subordinate` CA profile: an end-entity cert that can sign other
-/// certificates is a defect (CAMINT-1).
+/// certificates is a defect.
 fn build_leaf_cert(
     leaf_key: &MlDsaIntKey,
     common_name: &str,
@@ -389,15 +389,15 @@ fn validity_from_days(days: u64, what: &str) -> Result<Validity, String> {
 /// A CABF-conformant ROOT CA name (CABF BR 7.1.2.10.2: C/O/CN required,
 /// and the root subject admits NO organizationalUnitName - the builder's
 /// `cabf::Root` profile rejects one). Country is Canada (`C=CA`,
-/// ISO 3166-1). PQCA-3: the CN is mode-derived
+/// ISO 3166-1).: the CN is mode-derived
 /// (`ca_subject_common_names`).
 fn ca_root_name(cn: &str) -> Result<Name, String> {
     Name::from_str(&format!("CN={cn},O=Sentin8,C=CA")).map_err(|e| format!("CA name: {e}"))
 }
 
 /// An INTERMEDIATE CA name: the same CABF shape plus the issuing service
-/// as the Organizational Unit (`OU=Sentin8:ACME`, PQCA-3 - admitted on
-/// non-root CA subjects). PQCA-3: the CN is mode-derived
+/// as the Organizational Unit (`OU=Sentin8:ACME`, - admitted on
+/// non-root CA subjects).: the CN is mode-derived
 /// (`ca_subject_common_names`).
 fn ca_intermediate_name(cn: &str) -> Result<Name, String> {
     Name::from_str(&format!("CN={cn},OU=Sentin8:ACME,O=Sentin8,C=CA"))

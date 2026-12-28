@@ -19,7 +19,7 @@ pub struct AppState {
     pub policy: std::sync::Arc<crate::policy::Engine>,
     /// Runtime configuration.
     pub config: AcmeConfig,
-    /// The ACTIVE mode's CA family (PQCLIENT-2): the boot `ensure`
+    /// The ACTIVE mode's CA family the boot `ensure`
     /// resolves `classical` → the ECDSA `CaHierarchy`, `hybrid`/
     /// `exclusive` → the PQ `PqCaHierarchy`, and the runtime mint/
     /// serve sites (`acme.rs` order issue, client-cert endpoint,

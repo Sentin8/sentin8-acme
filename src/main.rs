@@ -168,12 +168,12 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Offline CA-plane mint (CAMINT-1, acme DESIGN "Offline CLI modes"):
+    // Offline CA-plane mint (acme DESIGN "Offline CLI modes"):
     // ensure the root + intermediate for each requested PQ mode - no
     // network, no database, no trust-store install. Default is the ACTIVE
     // mode; `--modes=classical,hybrid,exclusive` pre-stages every family.
-    // Run by `make ca-tls`. CA stores are per-mode directory scoped
-    // (PQCA-1), so multi-mode ensure is safe; the infra mint
+    // Run by `make ca-tls`. CA stores are per-mode directory scoped,
+    // so multi-mode ensure is safe; the infra mint
     // (`--ensure-infra-tls`) stays active-mode only because its leafs
     // are singletons at fixed paths.
     if args.iter().any(|a| a == "--ensure-ca") {
@@ -209,7 +209,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Install the platform PQ crypto provider (PQCLIENT-1: PQ verification
+    // Install the platform PQ crypto provider (PQ verification
     // + ML-DSA key loading) before any TLS traffic - the service plane
     // presents exclusive-family leafs under the active mode.
     sentin8::tls::crypto::install_platform_provider();

@@ -121,7 +121,7 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
         workload: "acme-policy",
         scopes: &["sentin8:bus:consume", "sentin8:stat:measure"],
     },
-    // Cron schedule self-registration (ACME-1): the boot registers the
+    // Cron schedule self-registration the boot registers the
     // recurring leaf-cert renewal sweep with Cron.
     sentin8::registration::M2mGrant {
         workload: "acme-cron",

@@ -18,22 +18,22 @@ use std::path::Path;
 
 use crate::config::AcmeConfig;
 
-/// The OU every CA subject names the issuing service with (PQCA-3) -
+/// The OU every CA subject names the issuing service with -
 /// carried by the intermediate only; the CABF root profile admits no OU
 /// on the root subject (BR 7.1.2.10.2).
 pub const CA_SUBJECT_OU: &str = "Sentin8:ACME";
 
-/// Mode-derived CA subject common names (PQCA-3).
+/// Mode-derived CA subject common names.
 ///
 /// Returns `(root_cn, intermediate_cn)` named for the mode of the STORE
 /// BEING MINTED - resolved from `config.data_dir`'s mode segment, NOT the
 /// process env: `ensure_mode` (the `--ensure-ca` multi-mode path) pins
 /// the data dir to a named mode while the env may hold another, and a
-/// hierarchy must be named for the mode it lives under (the PQCA-3 rule
+/// hierarchy must be named for the mode it lives under (the rule
 /// - `ensure --modes=classical` under an exclusive env mints a
 /// `Sentin8 Classical Root CA`, never an Exclusive-named one). The
 /// ACTIVE-mode callers (`CaFamily::ensure`, the runtime boot) pass a
-/// config whose data dir IS the active mode dir (PQCA-1), so the same
+/// config whose data dir IS the active mode dir, so the same
 /// derivation serves both.
 ///
 /// The full subjects are:
@@ -64,7 +64,7 @@ pub fn ca_subject_common_names_for(config: &AcmeConfig) -> (String, String) {
 /// display-name helper (the admin UI cards, tests pinning the env).
 pub fn ca_subject_common_names() -> (String, String) {
     // An active-mode config: the same derivation AcmeConfig::from_env
-    // applies (PQCA-1) - a throwaway config object built purely to
+    // applies - a throwaway config object built purely to
     // carry the active data dir.
     let cfg = AcmeConfig {
         data_dir: std::path::PathBuf::from(sentin8::config::acme_data_dir_mode(
@@ -77,7 +77,7 @@ pub fn ca_subject_common_names() -> (String, String) {
 }
 
 /// The ACTIVE mode's CA family - the ONE dispatch every mint-or-load
-/// site goes through (CAMINT-1, PQCA-2). `classical` mints through the
+/// site goes through. `classical` mints through the
 /// ECDSA `CaHierarchy` (rcgen); `hybrid`/`exclusive` through the PQ
 /// `PqCaHierarchy` (SLH-DSA root / ML-DSA-65 intermediate + leafs). A
 /// mint path that hardcodes a hierarchy type is a defect: a posture
@@ -85,7 +85,7 @@ pub fn ca_subject_common_names() -> (String, String) {
 /// chain.
 ///
 /// The family is resolved ONCE per call from `sentin8::config::pq_mode()`
-/// - the same knob that scopes the per-mode data dir (PQCA-1) - so the
+/// - the same knob that scopes the per-mode data dir - so the
 /// hierarchy and its store can never disagree.
 pub enum CaFamily {
     /// The ECDSA P-256 chain (rcgen).
@@ -105,7 +105,7 @@ impl CaFamily {
     }
 
     /// Ensure a NAMED mode's family - the `--ensure-ca` multi-mode path
-    /// (CAMINT-1). The mode pins the data dir (PQCA-1), so each family
+    ///. The mode pins the data dir, so each family
     /// addresses its own store; `CaFamily::ensure` (the active-mode path)
     /// is this over `pq_mode()`.
     pub fn ensure_mode(config: &AcmeConfig, mode: &str) -> Result<Self, String> {
@@ -226,7 +226,7 @@ impl CaFamily {
 }
 
 /// Whether the leaf on disk belongs to the ACTIVE signature family -
-/// the reuse predicate's family check (CAMINT-1). A still-valid leaf of
+/// the reuse predicate's family check. A still-valid leaf of
 /// the WRONG family (ECDSA leaf under `exclusive`, ML-DSA leaf under
 /// `classical`) must be re-minted, never served: the trust store holds
 /// the ACTIVE family's chain and cannot chain the other.
@@ -423,7 +423,7 @@ impl CaHierarchy {
         // `generate` path; here we just need it for API symmetry / leaf
         // signing fallbacks). The DN is PARSED from the on-disk cert - the
         // reconstruction must mirror the real subject byte-for-byte
-        // (PQCA-3: the leaf's issuer DN is chain-building state), never a
+        // (the leaf's issuer DN is chain-building state), never a
         // re-derivation that could diverge from the cert that was minted.
         let root_cert = Self::reconstruct_ca_cert_from_pem(
             &root_key,
@@ -563,7 +563,7 @@ impl CaHierarchy {
     /// can serve as an issuer when signing leafs. The DN is parsed from
     /// the stored cert (`x509_cert`), so the reconstruction mirrors the
     /// served subject byte-for-byte - whatever subject the hierarchy was
-    /// minted under (PQCA-3): a leaf's issuer DN is chain-building state
+    /// minted under a leaf's issuer DN is chain-building state
     /// (OpenSSL consumers match by subject/issuer DN), so the
     /// reconstruction may never re-derive or diverge from disk.
     ///

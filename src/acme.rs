@@ -199,7 +199,7 @@ pub struct NewOrderRequest {
     #[serde(default)]
     pub accountId: Option<String>,
     /// The RFC 7638 thumbprint of the signing key - must match the
-    /// account's stored thumbprint (RFC 8555 §6.2, ACME-2).
+    /// account's stored thumbprint (RFC 8555 §6.2).
     #[serde(default)]
     pub keyThumbprint: Option<String>,
 }
@@ -252,7 +252,7 @@ pub async fn new_order(
     State(state): State<Arc<AppState>>,
     Json(req): Json<NewOrderRequest>,
 ) -> Response {
-    // ── Account-key binding (RFC 8555 §6.2, ACME-2) ──
+    // ── Account-key binding (RFC 8555 §6.2) ──
     // When the referenced account was created with a key thumbprint, the
     // order must present the SAME thumbprint - a stolen account id without
     // the account private key cannot place orders.
@@ -436,7 +436,7 @@ pub struct AuthorizationRecord {
     /// branch of challenge_ready reads the linked order's RelayState for
     /// the upstream notify target - the mirror authz never carries an
     /// upstream URL (the tls fetcher would otherwise speak to the
-    /// upstream directly, unsigned; RIGMODE-1 live finding).
+    /// upstream directly, unsigned; live finding).
     #[serde(default)]
     pub order_id: Option<String>,
 }
@@ -561,7 +561,7 @@ pub async fn challenge_ready(
                             // authz's LINKED order's RelayState - the
                             // mirror authz never carries an upstream
                             // URL (the fetcher only ever sees local
-                            // URLs; RIGMODE-1's leak is closed). Both
+                            // URLs; its leak is closed). Both
                             // challenge kinds ride the SAME kid-mode
                             // POST-as-GET notify (the proof lives
                             // upstream-side: the well-known route for
@@ -690,7 +690,7 @@ pub async fn finalize_order(
         return relay_finalize_order(&state, &order_id, &order, &parsed).await;
     }
 
-    // CERTTIER-2 companion: a PLAIN record that is already `valid` with a
+    // companion: a PLAIN record that is already `valid` with a
     // certificate is the ORDER-SITE reuse shape (§4.0a - the record the
     // reuse path returns at new-order). The fetcher's 4-step loop still
     // POSTs finalize; short-circuit the same idempotent answer instead of
@@ -856,7 +856,7 @@ pub async fn finalize_order(
         "serial": cert_id,
         "revoked": false,
         "source": "local",
-        // CERTENV-1: the provenance stamp the reuse scan keys on.
+        // the provenance stamp the reuse scan keys on.
         "issuer": issuer_stamp(&state.config, "local"),
     });
     std::fs::write(state.config.cert_meta_path(&cert_id), meta.to_string()).ok();
@@ -1401,7 +1401,7 @@ fn now_ts() -> u64 {
 }
 
 /// The provenance stamp a certificate carries in `metadata.json`
-/// (CERTENV-1): `local` for a platform-CA leaf, `upstream:{env}` for one a
+/// `local` for a platform-CA leaf, `upstream:{env}` for one a
 /// public CA issued, where `{env}` is [`AcmeConfig::issuer_env`]
 /// (`staging`/`production`/`custom-{host}`).
 ///
@@ -1418,7 +1418,7 @@ fn issuer_stamp(config: &crate::config::AcmeConfig, source: &str) -> String {
 }
 
 /// The provenance stamp of an EXISTING metadata record, backfilling the
-/// legacy shape (CERTENV-1).
+/// legacy shape.
 ///
 /// Records written before `issuer` existed carry only `source`. Every
 /// `source:"upstream"` leaf in a legacy store was minted by whichever
@@ -1440,7 +1440,7 @@ fn metadata_issuer_stamp(meta: &serde_json::Value) -> String {
 /// Reuse-before-mint lookup (DESIGN §4.0): find the newest
 /// non-revoked, unexpired certificate in the store whose `domain`
 /// matches exactly and whose `pq_mode` matches the ACTIVE transport
-/// posture (PQCA-1). Returns `(cert_id, domain)` on a hit.
+/// posture. Returns `(cert_id, domain)` on a hit.
 ///
 /// The scan reads only `metadata.json` files (small, no PEM parse) and
 /// returns the NEWEST hit by `issued_at` so repeated reuses converge on
@@ -1453,7 +1453,7 @@ fn metadata_issuer_stamp(meta: &serde_json::Value) -> String {
 /// mint. Records WITHOUT a `pq_mode` (legacy stores) are treated as
 /// `classical` - the only posture that predated the field.
 ///
-/// CERTENV-1: the stamp filter extends the same defense one level
+/// the stamp filter extends the same defense one level
 /// deeper - an `upstream:staging` leaf never satisfies a
 /// `upstream:production` order, so a directory switch behaves exactly
 /// like a posture switch.
@@ -1488,7 +1488,7 @@ pub fn find_reusable_cert(
         if cert_mode != active_mode {
             continue; // minted for a different transport posture - never reused
         }
-        // Issuer-checked reuse (RIGMODE-1 + CERTENV-1): a cert only ends an
+        // Issuer-checked reuse a cert only ends an
         // order of its OWN source AND its own directory. After a
         // platform->public mode flip the domain already carries a live
         // PLATFORM-CA leaf; a cross-source hit would silently return it and
@@ -1557,7 +1557,7 @@ pub struct RelayState {
     pub token: String,
     /// The upstream's challenge URL (kid-mode notify target).
     pub challenge_url: String,
-    /// The challenge kind the order drives (CERTWILD-1, DESIGN §4.2b) -
+    /// The challenge kind the order drives (DESIGN §4.2b) -
     /// selected by identifier shape at new-order; the mirror authz's
     /// `challenge_ready` reads it to route the notify (both kinds ride
     /// the same kid-mode POST-as-GET).
@@ -1582,7 +1582,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
     };
     let domain = identifier.value.clone();
 
-    // Reuse-before-mint at the ORDER site (DESIGN §4.0a, CERTTIER-2):
+    // Reuse-before-mint at the ORDER site (DESIGN §4.0a):
     // a live cached upstream leaf ends the order HERE - no upstream
     // newOrder, no account trip. A public CA counts rate limits at
     // newOrder (300/account/3h + the GLOBAL 50/registered-domain/week),
@@ -1650,7 +1650,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             .into_response();
     }
 
-    // Fail-closed shape gate (CERTWILD-1, DESIGN §4.2b): a wildcard
+    // Fail-closed shape gate (DESIGN §4.2b): a wildcard
     // identifier without a DNS provider can never validate - reject at
     // the order site, not mid-challenge.
     if state.config.requires_dns01(&domain) && !state.config.dns01_configured() {
@@ -1664,7 +1664,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             .into_response();
     }
 
-    // Outbound issuance budget (CERTBUDGET-1, DESIGN §4.2c). Placed AFTER
+    // Outbound issuance budget (DESIGN §4.2c). Placed AFTER
     // the reuse lookup: a cached leaf ends the order without touching the
     // upstream, so it must never consume budget. Everything below this
     // point is a real public-CA order, and the budget is what stops a
@@ -1693,7 +1693,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             Json(serde_json::json!({
                 "type": "urn:ietf:params:acme:error:rateLimited",
                 "detail": format!(
-                    "upstream issuance budget exhausted for this {} window - retry after {}s (CERTBUDGET-1)",
+                    "upstream issuance budget exhausted for this {} window - retry after {}s",
                     refusal.window.as_str(),
                     refusal.retry_after
                 ),
@@ -1708,7 +1708,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
             Err(crate::upstream::UpstreamError::Rejected(detail)) => {
                 // The CA's own answer outranks the local arithmetic: park
                 // ALL upstream ordering so the window cannot be probed
-                // again while it is closed (CERTBUDGET-1).
+                // again while it is closed.
                 if crate::budget::is_rate_limited(&detail) {
                     crate::budget::note_rate_limited(
                         &state.config.valkey_url,
@@ -1772,7 +1772,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest) -> Respon
     // challenge_ready speaks the upstream protocol. Storing the
     // upstream's own challenge URL here leaked it to the fetcher, whose
     // unsigned POST then hit LE directly ("Unable to validate JWS",
-    // RIGMODE-1 live finding). The upstream notify target rides the
+    // live finding). The upstream notify target rides the
     // order record's RelayState (relay.challenge_url).
     let local_challenge_id = Uuid::new_v4().to_string();
     let authz = AuthorizationRecord {
@@ -1840,7 +1840,7 @@ async fn relay_finalize_order(
         .map(|i| i.value.clone())
         .unwrap_or_default();
 
-    // Reuse-before-mint for EXTERNAL orders (DESIGN 4.1/4.2, RIGMODE-1):
+    // Reuse-before-mint for EXTERNAL orders (DESIGN 4.1/4.2):
     // the same rule the local finalize applies, extended to upstream
     // certs. A live, non-revoked cert for the SAME domain ends the
     // order against the cache - a public CA's issuance rate limits are
@@ -1882,7 +1882,7 @@ async fn relay_finalize_order(
     // unreachable, retryable orderNotReady) must leave the challenge proof
     // servable: the validator fetches on its own schedule, and dropping
     // the token would make every later retry permanently unvalidatable
-    // (found live, CERTTIER-1 public-mode run 2026-11-20). Only the
+    // (found live, public-mode run 2026-11-20). Only the
     // SUCCESS path (or a terminal invalid, detected by the poll loop's
     // own "invalid" branch) clears the proof.
     let (upstream_order, csr_key_pem) = match state.upstream.as_ref().expect("upstream relay gated at new-order").finalize(&relay.order, &domain).await {
@@ -1939,7 +1939,7 @@ async fn relay_finalize_order(
         "domain": domain,
         "pq_mode": sentin8::config::pq_mode(),
         "issued_at": now_ts(),
-        // CERTENV-1: an upstream leaf's REAL validity, not the local
+        // an upstream leaf's REAL validity, not the local
         // `leaf_cert_days` window. Public CAs are shortening lifetimes; a
         // synthetic expiry would keep an already-dead leaf in the reuse
         // scan past its notAfter, so the fleet would serve it instead of
@@ -1950,7 +1950,7 @@ async fn relay_finalize_order(
         "serial": cert_id,
         "revoked": false,
         "source": "upstream",
-        // CERTENV-1: which directory issued it (`upstream:staging` /
+        // which directory issued it (`upstream:staging` /
         // `upstream:production` / `upstream:custom-{host}`).
         "issuer": issuer_stamp(&state.config, "upstream"),
     });
@@ -2043,7 +2043,7 @@ async fn emit_event(state: &AppState, event_type: &str, payload: serde_json::Val
     }
 }
 
-// ── Automated leaf renewal (ACME-1, acme DESIGN §10) ────────────────────
+// ── Automated leaf renewal (acme DESIGN §10) ────────────────────
 
 /// `POST /v1/internal/schedules/run` - Sentin8:Cron proxy-back target for
 /// the daily leaf-cert renewal sweep. Scans the certificates directory
@@ -2182,7 +2182,7 @@ fn mark_revoked(cert_dir: &std::path::Path, now: u64) {
     }
 }
 
-// ── RFC 7638 JWK thumbprint (ACME-2) ────────────────────────────────────
+// ── RFC 7638 JWK thumbprint ────────────────────────────────────
 
 /// Compute the RFC 7638 thumbprint of a JWK: SHA-256 over the canonical
 /// JSON of the required key members (kty + the per-kty members), encoded

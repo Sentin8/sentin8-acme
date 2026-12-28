@@ -13,7 +13,7 @@ use std::path::PathBuf;
 /// Parse a `u64` from the environment, falling back to `default` when the
 /// variable is absent, empty, or not a number.
 ///
-/// The budget knobs (CERTBUDGET-1) are deliberately tolerant: a typo must
+/// The budget knobs are deliberately tolerant: a typo must
 /// not brick cert issuance, and the default is always the SAFE (tighter)
 /// value, so a malformed override never widens the valve.
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -59,28 +59,28 @@ pub struct AcmeConfig {
     /// outbound path to a public ACME directory. From
     /// `SENTIN8_ACME_FORCE_INTERNAL`.
     pub force_internal: bool,
-    /// The outbound issuance budget (CERTBUDGET-1, DESIGN §4.2c) - the
+    /// The outbound issuance budget (DESIGN §4.2c) - the
     /// valve that keeps a retry storm from draining a public CA's
     /// per-registered-domain allowance.
     pub budget: crate::budget::Budget,
-    /// DNS provider for DNS-01 wildcard challenges (CERTWILD-1, DESIGN
+    /// DNS provider for DNS-01 wildcard challenges (DESIGN
     /// §4.2b). Empty = no provider - a wildcard order is rejected
     /// fail-closed at new-order. From `SENTIN8_ACME_DNS_PROVIDER`
     /// (currently `cloudflare`).
     pub dns_provider: String,
-    /// DNS provider API token (CERTWILD-1) - the operator-scoped
+    /// DNS provider API token - the operator-scoped
     /// credential for TXT record publish/clear. Empty = no provider.
     /// From `SENTIN8_ACME_DNS_API_TOKEN`. Stored by reference in env
     /// conventions; acme reads the literal value from its own
     /// operator-controlled environment (the same posture as
     /// `SENTIN8_ACME_UPSTREAM_CONTACT`).
     pub dns_api_token: String,
-    /// DNS zone the provider token is scoped to (CERTWILD-1) - e.g.
+    /// DNS zone the provider token is scoped to - e.g.
     /// `ibank.example.com`. The `_acme-challenge` TXT record publishes
     /// under `{zone}` (or its subzone, derived from the identifier).
     /// From `SENTIN8_ACME_DNS_ZONE`.
     pub dns_zone: String,
-    /// DNS provider API base URL (CERTWILD-1). Defaults to the
+    /// DNS provider API base URL. Defaults to the
     /// provider's public endpoint (`cloudflare` →
     /// `https://api.cloudflare.com/client/v4`); the override exists for
     /// test rigs and API mirrors. From `SENTIN8_ACME_DNS_API_BASE`.
@@ -106,7 +106,7 @@ impl AcmeConfig {
         // FHS: /var/lib/sentin8/tls (prod), or SENTIN8_ACME_DATA_DIR override, or
         // $HOME/.sentin8/acme (dev fallback for backward compat).
         //
-        // PQCA-1: the data dir is PER-PQ-MODE (`{base}/{pq_mode}`) - the
+        // the data dir is PER-PQ-MODE (`{base}/{pq_mode}`) - the
         // CA hierarchy, accounts, orders, and certificates live under
         // the mode's own directory (acme DESIGN "Filesystem layout"). A
         // mode flip populates the other directory from scratch; a leaf
@@ -265,7 +265,7 @@ impl AcmeConfig {
 
     /// Path to the upstream ACME account file (for external domain proxying).
     ///
-    /// CERTENV-1: one file per issuer environment -
+    /// one file per issuer environment -
     /// `{data_dir}/upstream/{env}/account.json`. An ACME kid is bound to
     /// the directory that issued it (RFC 8555 §7.3), so a single shared
     /// file made a staging/production switch a permanent
@@ -282,7 +282,7 @@ impl AcmeConfig {
     }
 
     /// The issuer environment this configuration targets - `local`,
-    /// `staging`, `production`, or `custom-{host}` (CERTENV-1). The single
+    /// `staging`, `production`, or `custom-{host}`. The single
     /// word the account path, the certificate provenance stamp, and the
     /// `sentin8-tls` leaf cache are all namespaced by, so a directory
     /// switch moves every issuer-scoped store together.
@@ -308,7 +308,7 @@ impl AcmeConfig {
         !self.force_internal && !self.upstream_directory_url.is_empty()
     }
 
-    /// Whether DNS-01 is required for the identifier shape (CERTWILD-1,
+    /// Whether DNS-01 is required for the identifier shape (
     /// DESIGN §4.2b): a wildcard identifier cannot be validated by
     /// HTTP-01 (RFC 8555 §8.4 - the challenge validates the covered
     /// name's HTTP endpoint, which does not exist for `*`), so the
