@@ -1855,4 +1855,368 @@ mod tests {
     fn key_authorization_of(token: &str, key: &p256::ecdsa::SigningKey) -> String {
         format!("{token}.{}", sentin8_acme_server::upstream::jwk_thumbprint(key))
     }
+
+    /// Regression (live incident 2026-12-28): an upstream-relayed certificate
+    /// was cached with metadata that omitted the ordering `workload`, so:
+    ///
+    ///  - `GET /acme/cert/{id}` refused it (the download gates on
+    ///    `metadata.workload`; an absent field compared as `""` != caller), and
+    ///  - `find_reusable_cert_for` never matched it (reuse is scoped by the same
+    ///    field), so every resolver retry placed a FRESH upstream order until the
+    ///    issuance budget locked the hostname for 24h.
+    ///
+    /// The relayed finalize must record the workload, the ordering workload must
+    /// be able to download the combined PEM, another workload must NOT, and a
+    /// second finalize for the same hostname/workload must reuse the cached
+    /// upstream leaf instead of placing another order.
+    #[test]
+    fn relayed_upstream_cert_records_workload_downloads_and_reuses() {
+        install_provider();
+        use axum::http::HeaderMap;
+        use sentin8_acme_server::acme::{finalize_order, get_cert, FinalizeRequest, RelayState};
+        use sentin8_acme_server::ca::CaFamily;
+        use sentin8_acme_server::state::AppState;
+        use sentin8_acme_server::upstream::UpstreamOrder;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            // A minimal RFC 8555 directory over a local axum server: the relayed
+            // finalize needs the nonce + account endpoints, then polls the order
+            // and downloads the certificate (POST-as-GET). The mock answers all
+            // four without validating JWS signatures - the relay's JWS shape is
+            // covered by upstream_account_roundtrip_via_mock_directory.
+            let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = probe.local_addr().unwrap().port();
+            let base = format!("http://127.0.0.1:{port}");
+            drop(probe);
+            let nonce_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let next_nonce = {
+                let nonce_seq = nonce_seq.clone();
+                move || {
+                    let n = nonce_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    format!("mock-nonce-{n}")
+                }
+            };
+            let upstream_app = axum::Router::new()
+                .route(
+                    "/directory",
+                    axum::routing::get({
+                        let base = base.clone();
+                        move || {
+                            let base = base.clone();
+                            async move {
+                                axum::Json(serde_json::json!({
+                                    "newNonce": format!("{base}/new-nonce"),
+                                    "newAccount": format!("{base}/new-account"),
+                                    "newOrder": format!("{base}/new-order"),
+                                }))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/new-nonce",
+                    axum::routing::head({
+                        let next_nonce = next_nonce.clone();
+                        move || {
+                            let n = next_nonce();
+                            async move { [("Replay-Nonce", n)] }
+                        }
+                    }),
+                )
+                .route(
+                    "/new-account",
+                    axum::routing::post({
+                        let base = base.clone();
+                        let next_nonce = next_nonce.clone();
+                        move || {
+                            let base = base.clone();
+                            let n = next_nonce();
+                            async move {
+                                let mut resp_headers = axum::http::HeaderMap::new();
+                                resp_headers
+                                    .insert("Location", format!("{base}/acct/1").parse().unwrap());
+                                resp_headers.insert("Replay-Nonce", n.parse().unwrap());
+                                (
+                                    axum::http::StatusCode::CREATED,
+                                    resp_headers,
+                                    axum::Json(serde_json::json!({"status": "valid"})),
+                                )
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/new-order",
+                    axum::routing::post({
+                        let base = base.clone();
+                        let next_nonce = next_nonce.clone();
+                        move || {
+                            let base = base.clone();
+                            let n = next_nonce();
+                            async move {
+                                let mut resp_headers = axum::http::HeaderMap::new();
+                                resp_headers
+                                    .insert("Location", format!("{base}/order/1").parse().unwrap());
+                                resp_headers.insert("Replay-Nonce", n.parse().unwrap());
+                                (
+                                    axum::http::StatusCode::CREATED,
+                                    resp_headers,
+                                    axum::Json(serde_json::json!({
+                                        "status": "pending",
+                                        "authorizations": [format!("{base}/authz/1")],
+                                        "finalize": format!("{base}/order/1/finalize"),
+                                    })),
+                                )
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/authz/1",
+                    axum::routing::post({
+                        let base = base.clone();
+                        move || {
+                            let base = base.clone();
+                            async move {
+                                axum::Json(serde_json::json!({
+                                    "status": "pending",
+                                    "challenges": [{
+                                        "type": "http-01",
+                                        "status": "pending",
+                                        "token": "mock-http01-token",
+                                        "url": format!("{base}/challenge/1"),
+                                    }],
+                                }))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/challenge/1",
+                    axum::routing::post(|| async { axum::http::StatusCode::OK }),
+                )
+                .route(
+                    "/order/1/finalize",
+                    axum::routing::post(|| async {
+                        axum::Json(serde_json::json!({"status": "processing"}))
+                    }),
+                )
+                .route(
+                    "/order/1",
+                    axum::routing::post({
+                        let base = base.clone();
+                        move || {
+                            let base = base.clone();
+                            async move {
+                                axum::Json(serde_json::json!({
+                                    "status": "valid",
+                                    "certificate": format!("{base}/cert/1"),
+                                }))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/cert/1",
+                    axum::routing::post(|| async {
+                        "-----BEGIN CERTIFICATE-----\nMOCKCHAIN\n-----END CERTIFICATE-----\n"
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+                .await
+                .unwrap();
+            tokio::spawn(async move { axum::serve(listener, upstream_app).await });
+
+            let mut config = mk_config();
+            config.upstream_directory_url = format!("{base}/directory");
+            config.init_dirs().unwrap();
+            let ca_family = CaFamily::ensure(&config).unwrap();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgresql://unused@localhost/none")
+                .unwrap();
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+
+            let workload = "sentin8-web-tls";
+            let domain = "chain8-admin.prod.example.test";
+            let order_id = uuid::Uuid::new_v4().to_string();
+
+            let order_record = sentin8_acme_server::acme::OrderRecord {
+                id: order_id.clone(),
+                status: "pending".into(),
+                identifiers: vec![sentin8_acme_server::acme::Identifier {
+                    id_type: "dns".into(),
+                    value: domain.into(),
+                }],
+                authorizations: vec![],
+                finalize: format!("{base}/order/1/finalize"),
+                certificate: None,
+                created_at: 0,
+                workload: workload.into(),
+            };
+            let relay = RelayState {
+                order: UpstreamOrder {
+                    url: format!("{base}/order/1"),
+                    authorizations: vec![],
+                    finalize: format!("{base}/order/1/finalize"),
+                    status: "valid".into(),
+                    certificate: Some(format!("{base}/cert/1")),
+                },
+                token: "mock-token".into(),
+                challenge_url: format!("{base}/challenge/1"),
+                challenge_type: sentin8_acme_server::upstream::ChallengeKind::Http01,
+            };
+            let order_path = config.orders_dir().join(format!("{order_id}.json"));
+            std::fs::write(
+                &order_path,
+                serde_json::json!({
+                    "order": &order_record,
+                    "upstream": relay,
+                    "is_proxy": true,
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            // FINALIZE: the relay downloads the chain and caches it.
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-sentin8-client-cert-subject",
+                format!("m2m-{workload}").parse().unwrap(),
+            );
+            let resp = finalize_order(
+                axum::extract::State(state.clone()),
+                headers.clone(),
+                axum::extract::Path(order_id.clone()),
+                axum::Json(FinalizeRequest {
+                    csr: "placeholder".into(),
+                }),
+            )
+            .await;
+            let status = resp.status();
+            let resp_body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                status,
+                axum::http::StatusCode::OK,
+                "relayed finalize: {}",
+                String::from_utf8_lossy(&resp_body)
+            );
+            let body = resp_body;
+            let order: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let cert_url = order["certificate"].as_str().unwrap().to_string();
+            let cert_id = cert_url.rsplit('/').next().unwrap().to_string();
+
+            // The cached metadata carries the ordering workload.
+            let meta: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(config.cert_meta_path(&cert_id)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                meta["workload"], workload,
+                "an upstream-relayed cert must record the ordering workload (the download and \
+             reuse scope)"
+            );
+            assert_eq!(meta["source"], "upstream");
+            assert_eq!(
+                meta["issuer"],
+                format!("upstream:{}", config.issuer_env()),
+                "the upstream issuer stamp must be recorded like the local path"
+            );
+
+            // DOWNLOAD by the ordering workload: combined cert + private key.
+            let resp = get_cert(
+                axum::extract::State(state.clone()),
+                headers.clone(),
+                axum::extract::Path(cert_id.clone()),
+            )
+            .await;
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+            let combined = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let combined = String::from_utf8(combined.to_vec()).unwrap();
+            assert!(
+                combined.contains("BEGIN CERTIFICATE"),
+                "the download returns the chain"
+            );
+            assert!(
+                combined.contains("BEGIN PRIVATE KEY") || combined.contains("BEGIN EC PRIVATE KEY"),
+                "the download returns the CSR private key the relay persisted: {combined}"
+            );
+
+            // DOWNLOAD by ANOTHER workload: refused (design §3.1 rule 4).
+            let mut other = HeaderMap::new();
+            other.insert(
+                "x-sentin8-client-cert-subject",
+                "m2m-sentin8-proxy-tls".parse().unwrap(),
+            );
+            let resp = get_cert(
+                axum::extract::State(state.clone()),
+                other,
+                axum::extract::Path(cert_id.clone()),
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::FORBIDDEN,
+                "a different workload must not download another workload's leaf"
+            );
+
+            // REUSE: a second relayed finalize for the same hostname/workload
+            // serves the cached leaf rather than placing another upstream order.
+            // The reuse scan is scoped by `metadata.workload`, so before the fix
+            // it could never match this upstream leaf and every retry minted a
+            // fresh certificate (the budget burn).
+            let certs_before: Vec<String> = std::fs::read_dir(config.certs_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                .collect();
+            let resp = finalize_order(
+                axum::extract::State(state.clone()),
+                headers,
+                axum::extract::Path(order_id.clone()),
+                axum::Json(FinalizeRequest {
+                    csr: "placeholder".into(),
+                }),
+            )
+            .await;
+            let status = resp.status();
+            let resp_body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                status,
+                axum::http::StatusCode::OK,
+                "reuse finalize: {}",
+                String::from_utf8_lossy(&resp_body)
+            );
+            let reused: serde_json::Value = serde_json::from_slice(&resp_body).unwrap();
+            let reused_url = reused["certificate"].as_str().unwrap();
+            assert_eq!(
+                reused_url.rsplit('/').next().unwrap(),
+                cert_id,
+                "the second finalize must reuse the cached upstream cert (no new order)"
+            );
+            let certs_after: Vec<String> = std::fs::read_dir(config.certs_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                .collect();
+            assert_eq!(
+                certs_after.len(),
+                certs_before.len(),
+                "reuse must not mint another certificate"
+            );
+
+            std::fs::remove_dir_all(&config.data_dir).ok();
+        });
+    }
 }

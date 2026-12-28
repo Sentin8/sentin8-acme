@@ -2058,6 +2058,12 @@ async fn relay_finalize_order(
         // which directory issued it (`upstream:staging` /
         // `upstream:production` / `upstream:custom-{host}`).
         "issuer": issuer_stamp(&state.config, "upstream"),
+        // the ordering workload - reuse and download are scoped by it. Its
+        // absence here made an upstream leaf undownloadable (the download
+        // gates on the record workload) and non-reusable (the reuse scan
+        // matches it), so every retry placed a fresh upstream order until
+        // the issuance budget locked the host.
+        "workload": order.workload,
     });
     std::fs::write(state.config.cert_meta_path(&cert_id), meta.to_string()).ok();
 
@@ -2242,12 +2248,20 @@ pub async fn sweep(state: &AppState) -> usize {
             std::fs::write(state.config.cert_key_path(&new_id), &key_pem).ok();
             let meta = serde_json::json!({
                 "domain": domain,
-        "pq_mode": sentin8::config::pq_mode(),
+                "pq_mode": sentin8::config::pq_mode(),
                 "issued_at": now_ts(),
                 "expires_at": now_ts() + state.config.leaf_cert_days * 86400,
                 "serial": new_id,
                 "revoked": false,
                 "source": "local",
+                // the provenance stamp the reuse scan keys on.
+                "issuer": issuer_stamp(&state.config, "local"),
+                // The replaced leaf's ordering workload and download/reuse are
+                // scoped by it: a renewal that dropped it would make the
+                // renewed leaf undownloadable. A legacy record without the
+                // field renews under the empty binding (fail-closed, never
+                // widening).
+                "workload": metadata.get("workload").cloned().unwrap_or(serde_json::Value::Null),
                 "renewed_from": metadata.get("serial").cloned().unwrap_or(serde_json::Value::Null),
             });
             std::fs::write(state.config.cert_meta_path(&new_id), meta.to_string()).ok();

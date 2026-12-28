@@ -338,7 +338,7 @@ divergence is structurally impossible.
 | `ca/root-ca.crt`, `intermediate-ca.crt` | public CA certs | OS + NSS trust store install |
 | `accounts/{uuid}.json` | ACME accounts | service-only |
 | `orders/{uuid}.json`, `orders/authz-{uuid}.json` | order/authz/challenge state | service-only |
-| `certificates/{cert-id}/cert.pem`, `key.pem`, `metadata.json` | leaf + key + metadata (`metadata.json` records `pq_mode` and `issuer` - the reuse-before-mint lookup filters on both) | keys 0600 |
+| `certificates/{cert-id}/cert.pem`, `key.pem`, `metadata.json` | leaf + key + metadata (`metadata.json` records `pq_mode`, `issuer` and `workload` - the reuse-before-mint lookup filters on the provenance stamp + pq_mode, and both reuse and download are scoped by the ordering `workload`, on every source: local, upstream-relayed and renewed) | keys 0600 |
 | `upstream/{env}/account.json` | upstream ACME account key + kid (ES256), one directory per issuer environment | 0600 |
 | `{run_dir}/bootstrap-enrollment.json.enc` (captain-owned) | sealed enrollment claim | AES-256-GCM sealed, 0600 |
 
@@ -499,7 +499,7 @@ the old SCRAM-tier distinction is retired with the passwords):
 | public | `POST /acme/challenge/{id}` | HTTP-01 check (local short-circuit) | - |
 | public | `GET /acme/order/{id}` | none | - |
 | public | `POST /acme/order/{id}/finalize` | authz `valid` enforced (local orders) | `sentin8:acme:order:finalized` |
-| public | `GET /acme/cert/{id}` | none | - |
+| public | `GET /acme/cert/{id}` | workload binding: the record's `workload` must equal the caller's `m2m-{workload}` certificate (`§3.1` rule 4) | - |
 | public | `GET /.well-known/acme-challenge/{token}` | none (upstream HTTP-01 token echo) | - |
 | public | `POST /acme/revoke-cert` | none (event-only path) | `sentin8:acme:certificate:revoked` |
 | public | `GET /v1/ca/root.crt`, `/v1/ca/intermediate.crt` | none | - |
@@ -595,6 +595,18 @@ flowchart TD
   whichever it downloaded first); this is the same at-most-once outcome
   ACME renewal already permits and is acceptable for the dev/posture this
   rule serves.
+- **Workload scope is recorded on every source.** Reuse and download both
+  filter on `metadata.workload` (design `§3.1` rule 4 - a leaf is shared
+  within one workload's instances only). The local finalize writes it; the
+  upstream relay (the `relay_finalize_order` cache write) and the renewal
+  sweep (`sweep`) MUST write it too, plus the renewal sweep's `issuer`
+  provenance stamp. An upstream leaf cached without `workload` was
+  undownloadable (`GET /acme/cert/{id}` gates on the record workload, an
+  absent field compares as `""`) and never matched reuse - every retry
+  placed a fresh upstream order and the host burned its issuance budget
+  within minutes (live incident 2026-12-28, `ACMT-1` in the platform
+  backlog). A legacy record without the field backfills to the empty
+  binding (fail-closed: no workload matches it), never to a wildcard.
 
 ### 4.0a Reuse-before-mint at new-order (the order-site guard)
 
@@ -1373,6 +1385,13 @@ flowchart TD
 5. **Fail-closed CA resolution** - no unauthenticated minting; no
    `danger_accept_invalid_certs` anywhere; callers trust only the platform
    Root CA.
+6. **The certificate download's HTTP status is checked before the body is
+   parsed.** A refused download (403 "belongs to another workload", 404)
+   answers a JSON problem document, not a PEM: parsing it reported "no
+   private key block found", hiding the real refusal and re-driving the
+   on-demand resolver's retry loop (the same live incident as `§4.0`'s
+   workload note). The fetcher reports `cert download from {url} failed:
+   {status}: {body}` and never mistakes a refusal for a malformed PEM.
 6. Keys on disk are 0600; the trust-store install is best-effort and never
    gates startup.
 7. **Bootstrap-tier DB identity is declared, not assumed** - acme's PG
@@ -1438,7 +1457,7 @@ flowchart TD
 
 | Layer | Coverage | Not covered (by design) |
 |-------|----------|------------------------|
-| Unit/integration (`tests/integration.rs`) | CA generation + reload stability, leaf signing, CA subject naming per PQ mode (CN carries the mode word, intermediate carries `OU=Sentin8:ACME`, root carries no OU -; both chains), load-path DN fidelity (a minted subject survives a later mode flip - leaf issuer DN byte-matches the served intermediate), CA family dispatch (`ensure_ca_family` routes per active mode; PQ leafs are end-entity `ca:false` with the right EKU; wrong-family infra leafs are re-minted), exposure-map classification (builtin local forms; exact hostname vs `*.` zone, most-specific wins; unknown ⇒ internal), DNS-01 shape routing (wildcard ⇒ dns-01, the TXT record-name derivation, the fail-closed partial-provider predicate), finalize's authz-valid enforcement, challenge-token serving route, upstream JWS envelope shape + RFC 7638 thumbprint, upstream relay against a mock RFC 8555 server (JWS validation, badNonce replay, cert download + caching; the dns-01 variant drives a mock provider API end to end - TXT publish at newOrder, no http-01 token captured, TXT cleared at forget_token, fail-closed reject without a provider), admin-UI certificate listing + revocation metadata, proxy-mode detection, settings rendering, mint-shed state machine (budget → full → refused → drained; constants pinned) | Live Let's Encrypt flows (external network), live DNS-provider flows (external network), the proxy's:80 listener wiring (proxy repo's tests) |
+| Unit/integration (`tests/integration.rs`) | CA generation + reload stability, leaf signing, CA subject naming per PQ mode (CN carries the mode word, intermediate carries `OU=Sentin8:ACME`, root carries no OU -; both chains), load-path DN fidelity (a minted subject survives a later mode flip - leaf issuer DN byte-matches the served intermediate), CA family dispatch (`ensure_ca_family` routes per active mode; PQ leafs are end-entity `ca:false` with the right EKU; wrong-family infra leafs are re-minted), exposure-map classification (builtin local forms; exact hostname vs `*.` zone, most-specific wins; unknown ⇒ internal), DNS-01 shape routing (wildcard ⇒ dns-01, the TXT record-name derivation, the fail-closed partial-provider predicate), finalize's authz-valid enforcement, relayed-cert metadata carries the ordering `workload` + provenance stamp, the ordering workload downloads the combined PEM and another workload is refused, a second relayed finalize reuses the cached upstream leaf (no new mint), challenge-token serving route, upstream JWS envelope shape + RFC 7638 thumbprint, upstream relay against a mock RFC 8555 server (JWS validation, badNonce replay, cert download + caching; the dns-01 variant drives a mock provider API end to end - TXT publish at newOrder, no http-01 token captured, TXT cleared at forget_token, fail-closed reject without a provider), admin-UI certificate listing + revocation metadata, proxy-mode detection, settings rendering, mint-shed state machine (budget → full → refused → drained; constants pinned) | Live Let's Encrypt flows (external network), live DNS-provider flows (external network), the proxy's:80 listener wiring (proxy repo's tests) |
 | E2E (`e2e-ts`) | TLS-terminated flows through proxy, SDUI admin round-trip | Upstream public-ACME provider (external network) |
 
 Test pyramid: unit (CA hierarchy, domain classification) → integration
