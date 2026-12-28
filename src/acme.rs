@@ -2229,6 +2229,28 @@ pub async fn sweep(state: &AppState) -> usize {
             else {
                 continue;
             };
+            // A legacy record that predates the workload binding carries no
+            // `workload`. Renewing it verbatim would mint ANOTHER
+            // unattributable leaf: `GET /acme/cert/{id}` gates on the record
+            // workload (an absent field compares as ""), so the renewed leaf
+            // could never be downloaded by any workload and reuse could never
+            // match it - the exact shape of the 2026-12-28 incident (ACMT-1).
+            // Leave it alone: it stays valid until its natural expiry, and the
+            // on-demand path re-mints a fresh, bound leaf when a caller needs
+            // it. Fail closed, never widen the binding.
+            let legacy_without_workload = metadata
+                .get("workload")
+                .and_then(|v| v.as_str())
+                .is_none_or(|w| w.is_empty());
+            if legacy_without_workload {
+                tracing::warn!(
+                    domain = %domain,
+                    serial = metadata.get("serial").and_then(|v| v.as_str()).unwrap_or(""),
+                    "acme: renewal sweep skips a legacy record with no workload binding \
+                     (it cannot be downloaded or reused; the on-demand path re-mints a bound leaf)"
+                );
+                continue;
+            }
             let san_names = vec![domain.clone()];
             let (cert_pem, key_pem) =
                 match state

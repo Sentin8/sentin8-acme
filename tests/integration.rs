@@ -1856,6 +1856,137 @@ mod tests {
         format!("{token}.{}", sentin8_acme_server::upstream::jwk_thumbprint(key))
     }
 
+    /// Regression (live incident 2026-12-28, ACMT-1): the leaf renewal sweep
+    /// must NOT re-issue a legacy record that predates the workload binding.
+    /// Renewing it verbatim minted ANOTHER unattributable leaf (the download
+    /// gate compares an absent `workload` as "" and refuses, and reuse is
+    /// workload-scoped), so the sweep would perpetuate the defect. A record
+    /// WITH a workload still renews normally, carrying the workload and the
+    /// provenance stamp forward.
+    #[test]
+    fn renewal_sweep_skips_legacy_records_without_a_workload_binding() {
+        install_provider();
+        use sentin8_acme_server::acme::sweep;
+        use sentin8_acme_server::ca::CaFamily;
+        use sentin8_acme_server::state::AppState;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let config = mk_config();
+            config.init_dirs().unwrap();
+            let ca_family = CaFamily::ensure(&config).unwrap();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgresql://unused@localhost/none")
+                .unwrap();
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+
+            /// Seed one cert directory (a leaf inside the T-14d window) and
+            /// return its metadata path.
+            fn seed(
+                config: &sentin8_acme_server::config::AcmeConfig,
+                id: &str,
+                domain: &str,
+                workload: Option<&str>,
+                now: u64,
+            ) -> std::path::PathBuf {
+                let (cert_pem, key_pem) = CaFamily::ensure(config)
+                    .unwrap()
+                    .sign_leaf(domain, &[domain.to_string()], 90)
+                    .unwrap();
+                let dir = config.cert_dir(id);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(config.cert_path(id), cert_pem).unwrap();
+                std::fs::write(config.cert_key_path(id), key_pem).unwrap();
+                let mut meta = serde_json::json!({
+                    "domain": domain,
+                    "pq_mode": sentin8::config::pq_mode(),
+                    "issued_at": now - 80 * 86400,
+                    // inside the renewal window so a renewing sweep would take it.
+                    "expires_at": now + 86400,
+                    "serial": id,
+                    "revoked": false,
+                    "source": "local",
+                    "issuer": "local",
+                });
+                if let Some(w) = workload {
+                    meta["workload"] = serde_json::Value::String(w.to_string());
+                }
+                let path = config.cert_meta_path(id);
+                std::fs::write(&path, meta.to_string()).unwrap();
+                path
+            }
+
+            let legacy_path = seed(
+                &config,
+                "legacy-no-workload",
+                "legacy.example.test",
+                None,
+                now,
+            );
+            let bound_path = seed(
+                &config,
+                "bound-with-workload",
+                "bound.example.test",
+                Some("sentin8-web-tls"),
+                now,
+            );
+
+            let renewed = sweep(&state).await;
+            assert_eq!(renewed, 1, "only the BOUND legacy-window leaf renews");
+
+            // The unattributable record is untouched: still unrenewed, still
+            // unrevoked - its leaf simply runs out and the on-demand path
+            // re-mints a bound one.
+            let legacy: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&legacy_path).unwrap()).unwrap();
+            assert_eq!(
+                legacy["revoked"], false,
+                "the legacy record was not retired by the sweep"
+            );
+            assert_eq!(
+                legacy["renewed_from"],
+                serde_json::Value::Null,
+                "not replaced"
+            );
+
+            // The bound leaf renewed, and the renewed record carries the
+            // workload + provenance forward.
+            let bound: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&bound_path).unwrap()).unwrap();
+            assert_eq!(bound["revoked"], true, "a renewed leaf is marked replaced");
+            let mut renewed_with_binding = 0;
+            for entry in std::fs::read_dir(config.certs_dir()).unwrap() {
+                let dir = entry.unwrap().path();
+                let Ok(text) = std::fs::read_to_string(dir.join("metadata.json")) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                if meta["domain"] == "bound.example.test"
+                    && meta["renewed_from"] == "bound-with-workload"
+                {
+                    assert_eq!(meta["workload"], "sentin8-web-tls");
+                    assert_eq!(meta["issuer"], "local");
+                    renewed_with_binding += 1;
+                }
+            }
+            assert_eq!(renewed_with_binding, 1, "the renewed leaf is a bound leaf");
+
+            std::fs::remove_dir_all(&config.data_dir).ok();
+        });
+    }
+
     /// Regression (live incident 2026-12-28): an upstream-relayed certificate
     /// was cached with metadata that omitted the ordering `workload`, so:
     ///

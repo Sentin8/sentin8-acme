@@ -607,6 +607,18 @@ flowchart TD
   within minutes (live incident 2026-12-28, `ACMT-1` in the platform
   backlog). A legacy record without the field backfills to the empty
   binding (fail-closed: no workload matches it), never to a wildcard.
+- **Legacy records are never re-minted unattributable.** The renewal sweep
+  SKIPS a `local` record whose `workload` is absent or empty: renewing it
+  verbatim minted another leaf the download gate refuses and reuse cannot
+  match, perpetuating the incident's shape. The skipped leaf serves its
+  remaining validity and the on-demand path mints a fresh bound leaf when a
+  caller needs it. A legacy record is repaired only from evidence - the
+  order record that produced it or the durable `acme.outbox` order event -
+  never from the hostname (the ingress bridge and the owning service's own
+  TLS identity are both entitled to one name, so a guessed attribution
+  would let the wrong workload download a private key). Operator repair:
+  `scripts/backfill-cert-workload.sh` (dry run by default, `--apply` to
+  write, idempotent); records with no evidence stay on the empty binding.
 
 ### 4.0a Reuse-before-mint at new-order (the order-site guard)
 

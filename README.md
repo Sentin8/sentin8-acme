@@ -201,6 +201,20 @@ graph TD
   Each certificate gets its own file: the published `acme-ca/root-ca.crt`
   is a two-cert bundle and Debian's `update-ca-certificates` does not
   split bundles.
+- **Certificate workload binding repair (`scripts/backfill-cert-workload.sh`).**
+  Every certificate record carries `workload`: reuse is scoped by it and
+  `GET /acme/cert/{id}` requires the caller's `m2m-{workload}` certificate to
+  equal it. Records minted before the binding existed carry none, so they can be
+  neither downloaded nor reused; the upstream relay and the renewal sweep now
+  write the field (and the sweep skips a legacy record rather than re-issuing
+  another unattributable leaf). The script repairs records already on disk from
+  EVIDENCE ONLY - the order record that produced the leaf or the durable
+  `acme.outbox` order event - never from the hostname (the ingress bridge and
+  the owning service's own TLS identity are both entitled to one name, so a
+  guessed attribution would let the wrong workload download a private key). A
+  record with no evidence keeps the empty binding (fail closed): its leaf
+  serves its remaining validity and the on-demand path mints a fresh bound leaf.
+  Dry run by default; `--apply` writes; idempotent.
 - **Reconstructed rcgen issuers + stored PEM bytes.** rcgen cannot
   re-sign an existing certificate, so loading reconstructs
   `Certificate` objects for signing - which are self-signed and MUST
