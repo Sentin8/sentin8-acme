@@ -493,17 +493,16 @@ the old SCRAM-tier distinction is retired with the passwords):
 |----------|----------|------|-------|
 | public (RFC 8555) | `GET /acme/directory` | none | - |
 | public | `GET/HEAD /acme/new-nonce` | none (single-use in-memory nonce) | - |
-| public | `POST /acme/new-account` | JWK in body | `sentin8:acme:account:created` |
-| public | `POST /acme/new-order` | none (the `tls:exposure` map decides - an `external` entry relays upstream, §4.1) | `sentin8:acme:order:created` |
-| public | `GET /acme/authz/{id}` | none | - |
-| public | `POST /acme/challenge/{id}` | HTTP-01 check (local short-circuit) | - |
-| public | `GET /acme/order/{id}` | none | - |
-| public | `POST /acme/order/{id}/finalize` | authz `valid` enforced (local orders) | `sentin8:acme:order:finalized` |
-| public | `GET /acme/cert/{id}` | workload binding: the record's `workload` must equal the caller's `m2m-{workload}` certificate (`§3.1` rule 4) | - |
+| public | `POST /acme/new-order` | verified workload certificate `CN=m2m-{workload}` + `entitled(workload, hostname)` (hardening §3.1) | `sentin8:acme:order:created` |
+| public | `GET /acme/authz/{id}` | verified workload certificate + record `workload` binding | - |
+| public | `POST /acme/challenge/{id}` | verified workload certificate + record `workload` binding | - |
+| public | `GET /acme/order/{id}` | verified workload certificate + record `workload` binding | - |
+| public | `POST /acme/order/{id}/finalize` | verified workload certificate + record `workload` binding (authz `valid` enforced for local orders) | `sentin8:acme:order:finalized` |
+| public | `GET /acme/cert/{id}` | verified workload certificate + record `workload` binding | - |
 | public | `GET /.well-known/acme-challenge/{token}` | none (upstream HTTP-01 token echo) | - |
-| public | `POST /acme/revoke-cert` | none (event-only path) | `sentin8:acme:certificate:revoked` |
 | public | `GET /v1/ca/root.crt`, `/v1/ca/intermediate.crt` | none | - |
 | workload | `POST /v1/client-cert` | bootstrap enrollment **or** `sub == service_name` **or** scope `sentin8:acme:clientcert:issue` | `sentin8:acme:clientcert:issued` |
+| internal | `POST /v1/internal/schedules/run` | workload certificate (or bearer) + Shield `sentin8:acme:schedules:write`; the `sentin8:cron` workload carries the owner-granted scope | - |
 | admin | `/v1/admin/policy-sets…`, `/v1/admin/relations…`, `/v1/admin/attributes…` | bearer + Shield (`sentin8:acme:admin` / policy scopes) | - |
 | admin | `GET /v1/admin/ui/{page}`, `GET /v1/admin/{resource}`, `POST /v1/admin/certificates/{id}/revoke` | Shield | - |
 | health | `GET /v1/health` | none | - |
@@ -1274,8 +1273,12 @@ production quota burns.
 ## 5. Cross-Cutting Concerns
 
 - **Authentication**: three independent admission channels for client-cert
-  mints (enrollment, self-issuance, operator scope); admin endpoints verify
-  via the shared auth client (JWKS cached) then evaluate Shield.
+  mints (enrollment, self-issuance, operator scope); the `/acme/*`
+  issuance routes authenticate the caller by its verified workload
+  certificate (`X-Sentin8-Client-Cert-Subject`, hardening §3.1); the
+  internal schedule route accepts a workload certificate or a verified
+  bearer and requires `sentin8:acme:schedules:write`; admin endpoints
+  verify via the shared auth client (JWKS cached) then evaluate Shield.
 - **Tenant resolution / RLS**: single-tenant platform service - all writes
   set the SYSTEM env context explicitly in an explicit transaction.
 - **TLS posture**: in-process PQ termination via `sentin8-tls`; the

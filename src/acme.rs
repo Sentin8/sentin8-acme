@@ -481,12 +481,7 @@ pub async fn challenge_ready(
                             && match state.upstream.as_ref() {
                                 // No upstream at all: nothing can be pending.
                                 None => true,
-                                Some(u) => u
-                                    .challenge_tokens
-                                    .read()
-                                    .await
-                                    .get(&ch.token)
-                                    .is_none(),
+                                Some(u) => u.challenge_tokens.read().await.get(&ch.token).is_none(),
                             }
                         {
                             ch.status = "valid".into();
@@ -505,13 +500,9 @@ pub async fn challenge_ready(
                             // http-01, the TXT record for dns-01 - both
                             // published at new-order time).
                             let upstream_target = authz.order_id.clone().and_then(|oid| {
-                                let path = state
-                                    .config
-                                    .orders_dir()
-                                    .join(format!("{oid}.json"));
+                                let path = state.config.orders_dir().join(format!("{oid}.json"));
                                 let text = std::fs::read_to_string(path).ok()?;
-                                let v: serde_json::Value =
-                                    serde_json::from_str(&text).ok()?;
+                                let v: serde_json::Value = serde_json::from_str(&text).ok()?;
                                 let url = v
                                     .get("upstream")?
                                     .get("challenge_url")?
@@ -865,10 +856,7 @@ pub async fn get_cert(
     // The leaf's metadata binds it to the workload that ordered it.
     if let Ok(meta_text) = std::fs::read_to_string(cert_dir.join("metadata.json")) {
         if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_text) {
-            let owner = meta
-                .get("workload")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let owner = meta.get("workload").and_then(|v| v.as_str()).unwrap_or("");
             if let Err(resp) = require_same_workload(owner, &caller) {
                 return resp;
             }
@@ -1087,11 +1075,7 @@ fn current_enrollment_claim() -> (String, i64) {
 /// The comparison is constant-time and the claim is recomputed for the
 /// presented service from the published record's secret - a claim for
 /// another service never matches.
-async fn fleet_enrollment_matches(
-    claim: &str,
-    service_type: &str,
-    valkey_url: &str,
-) -> bool {
+async fn fleet_enrollment_matches(claim: &str, service_type: &str, valkey_url: &str) -> bool {
     if claim.is_empty() || service_type.is_empty() {
         return false;
     }
@@ -1143,13 +1127,13 @@ async fn fleet_enrollment_matches(
 /// names. `{service}` and `{service}-tls` (dash or colon spelling) are both
 /// the service's own workloads. A registry miss is a `403` (fail-closed).
 async fn workload_owned_by(state: &AppState, workload: &str, claimed_service: &str) -> bool {
-    let claimed_dash = sentin8::config::service_dash_form(&sentin8::config::canonical_service_type(
-        claimed_service,
-    ));
+    let claimed_dash = sentin8::config::service_dash_form(
+        &sentin8::config::canonical_service_type(claimed_service),
+    );
     // The `{service}` and `{service}-tls` identities are the service's own.
-    let workload_dash = sentin8::config::service_dash_form(&sentin8::config::canonical_service_type(
-        workload.trim_end_matches("-tls"),
-    ));
+    let workload_dash = sentin8::config::service_dash_form(
+        &sentin8::config::canonical_service_type(workload.trim_end_matches("-tls")),
+    );
     if workload_dash == claimed_dash {
         return true;
     }
@@ -1479,9 +1463,7 @@ fn require_same_workload(record_workload: &str, caller: &str) -> Result<(), Resp
     if record_workload == caller {
         Ok(())
     } else {
-        Err(forbidden(
-            "this resource belongs to another workload",
-        ))
+        Err(forbidden("this resource belongs to another workload"))
     }
 }
 
@@ -1523,7 +1505,11 @@ fn metadata_issuer_stamp(meta: &serde_json::Value) -> String {
     if let Some(stamp) = meta.get("issuer").and_then(|i| i.as_str()) {
         return stamp.to_string();
     }
-    match meta.get("source").and_then(|s| s.as_str()).unwrap_or("local") {
+    match meta
+        .get("source")
+        .and_then(|s| s.as_str())
+        .unwrap_or("local")
+    {
         "upstream" => "upstream:production".to_string(),
         other => other.to_string(),
     }
@@ -1604,7 +1590,11 @@ pub fn find_reusable_cert_for(
         if metadata_issuer_stamp(&meta) != required_stamp {
             continue;
         }
-        if meta.get("revoked").and_then(|r| r.as_bool()).unwrap_or(false) {
+        if meta
+            .get("revoked")
+            .and_then(|r| r.as_bool())
+            .unwrap_or(false)
+        {
             continue; // a revoked cert is never reused - force a fresh mint
         }
         // reuse is scoped by workload - a leaf is shared within one
@@ -1670,11 +1660,7 @@ fn default_http01() -> crate::upstream::ChallengeKind {
 /// the local order + authz mirrors the `sentin8-tls` client drives; the
 /// http-01 key authorization is captured in the bounded map at this
 /// point, ready for the upstream's validator fetch.
-async fn relay_new_order(
-    state: &Arc<AppState>,
-    req: &NewOrderRequest,
-    workload: &str,
-) -> Response {
+async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest, workload: &str) -> Response {
     let Some(identifier) = req.identifiers.first() else {
         return (StatusCode::BAD_REQUEST, "no identifiers").into_response();
     };
@@ -1804,39 +1790,44 @@ async fn relay_new_order(
             .into_response();
     }
 
-    let (upstream_order, token, challenge_url, challenge_type) =
-        match state.upstream.as_ref().expect("upstream relay gated at new-order").new_order(&domain).await {
-            Ok(t) => t,
-            Err(crate::upstream::UpstreamError::Rejected(detail)) => {
-                // The CA's own answer outranks the local arithmetic: park
-                // ALL upstream ordering so the window cannot be probed
-                // again while it is closed.
-                if crate::budget::is_rate_limited(&detail) {
-                    crate::budget::note_rate_limited(
-                        &state.config.valkey_url,
-                        "sentin8:acme",
-                        crate::budget::RATE_LIMIT_COOLDOWN_S,
-                    )
-                    .await;
-                    return (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        [(
-                            axum::http::header::RETRY_AFTER,
-                            crate::budget::RATE_LIMIT_COOLDOWN_S.to_string(),
-                        )],
-                        Json(serde_json::json!({
-                            "type": "urn:ietf:params:acme:error:rateLimited",
-                            "detail": "upstream CA rate-limited this account/domain - ordering parked",
-                        })),
-                    )
-                        .into_response();
-                }
-                return (StatusCode::BAD_REQUEST, detail).into_response();
+    let (upstream_order, token, challenge_url, challenge_type) = match state
+        .upstream
+        .as_ref()
+        .expect("upstream relay gated at new-order")
+        .new_order(&domain)
+        .await
+    {
+        Ok(t) => t,
+        Err(crate::upstream::UpstreamError::Rejected(detail)) => {
+            // The CA's own answer outranks the local arithmetic: park
+            // ALL upstream ordering so the window cannot be probed
+            // again while it is closed.
+            if crate::budget::is_rate_limited(&detail) {
+                crate::budget::note_rate_limited(
+                    &state.config.valkey_url,
+                    "sentin8:acme",
+                    crate::budget::RATE_LIMIT_COOLDOWN_S,
+                )
+                .await;
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(
+                        axum::http::header::RETRY_AFTER,
+                        crate::budget::RATE_LIMIT_COOLDOWN_S.to_string(),
+                    )],
+                    Json(serde_json::json!({
+                        "type": "urn:ietf:params:acme:error:rateLimited",
+                        "detail": "upstream CA rate-limited this account/domain - ordering parked",
+                    })),
+                )
+                    .into_response();
             }
-            Err(crate::upstream::UpstreamError::Unreachable(detail)) => {
-                return (StatusCode::BAD_GATEWAY, detail).into_response()
-            }
-        };
+            return (StatusCode::BAD_REQUEST, detail).into_response();
+        }
+        Err(crate::upstream::UpstreamError::Unreachable(detail)) => {
+            return (StatusCode::BAD_GATEWAY, detail).into_response()
+        }
+    };
 
     let order_id = Uuid::new_v4().to_string();
     let authz_id = Uuid::new_v4().to_string();
@@ -1967,11 +1958,16 @@ async fn relay_finalize_order(
             workload: order.workload.clone(),
         };
         let order_path = state.config.orders_dir().join(format!("{}.json", order.id));
-        std::fs::write(&order_path, serde_json::json!({
-            "order": &updated_order,
-            "upstream": parsed.get("upstream").cloned().unwrap_or(serde_json::Value::Null),
-            "is_proxy": true,
-        }).to_string()).ok();
+        std::fs::write(
+            &order_path,
+            serde_json::json!({
+                "order": &updated_order,
+                "upstream": parsed.get("upstream").cloned().unwrap_or(serde_json::Value::Null),
+                "is_proxy": true,
+            })
+            .to_string(),
+        )
+        .ok();
         emit_event(
             state,
             "sentin8:acme:order:finalized",
@@ -1990,7 +1986,13 @@ async fn relay_finalize_order(
     // (found live, public-mode run 2026-11-20). Only the
     // SUCCESS path (or a terminal invalid, detected by the poll loop's
     // own "invalid" branch) clears the proof.
-    let (upstream_order, csr_key_pem) = match state.upstream.as_ref().expect("upstream relay gated at new-order").finalize(&relay.order, &domain).await {
+    let (upstream_order, csr_key_pem) = match state
+        .upstream
+        .as_ref()
+        .expect("upstream relay gated at new-order")
+        .finalize(&relay.order, &domain)
+        .await
+    {
         Ok(t) => t,
         Err(crate::upstream::UpstreamError::Rejected(detail)) => {
             return (StatusCode::BAD_REQUEST, detail).into_response();
@@ -2001,7 +2003,13 @@ async fn relay_finalize_order(
     };
 
     // Poll until the upstream validates the http-01 challenge and signs.
-    let upstream_order = match state.upstream.as_ref().expect("upstream relay gated at new-order").poll_order(&upstream_order).await {
+    let upstream_order = match state
+        .upstream
+        .as_ref()
+        .expect("upstream relay gated at new-order")
+        .poll_order(&upstream_order)
+        .await
+    {
         Ok(o) => o,
         Err(crate::upstream::UpstreamError::Rejected(detail)) => {
             return (StatusCode::BAD_REQUEST, detail).into_response();
@@ -2017,7 +2025,13 @@ async fn relay_finalize_order(
         )
             .into_response();
     };
-    let cert_pem = match state.upstream.as_ref().expect("upstream relay gated at new-order").download_cert(&cert_url).await {
+    let cert_pem = match state
+        .upstream
+        .as_ref()
+        .expect("upstream relay gated at new-order")
+        .download_cert(&cert_url)
+        .await
+    {
         Ok(p) => p,
         Err(e) => {
             // Order record keeps `certificate` set - a later finalize
@@ -2162,24 +2176,66 @@ async fn emit_event(state: &AppState, event_type: &str, payload: serde_json::Val
 /// for locally-issued (`source = "local"`) certs whose `expires_at` lands
 /// within the next 14 days and re-issues each one (new key + full chain
 /// via the same `sign_leaf` path as order finalize); the previous cert
-/// stays on disk until its natural expiry (overlap). Authenticated by the
-/// cron ticker's M2M token.
+/// stays on disk until its natural expiry (overlap).
+///
+/// Gated on the caller's certificate (or bearer) identity holding
+/// `sentin8:acme:schedules:write` (DESIGN.md §5): the cron workload's
+/// certificate carries it through the `m2m_grants` declaration, so an
+/// anonymous caller can no longer trigger a fleet-wide re-issue.
 #[utoipa::path(
     post,
     path = "/v1/internal/schedules/run",
-    responses((status = 200, description = "Renewal sweep completed", body = ScheduleRunResponse)),
+    responses(
+        (status = 200, description = "Renewal sweep completed", body = ScheduleRunResponse),
+        (status = 401, description = "No verified workload certificate or bearer token"),
+        (status = 403, description = "Caller lacks sentin8:acme:schedules:write"),
+    ),
     security(),
 )]
 pub async fn internal_schedules_run(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(_body): Json<serde_json::Value>,
 ) -> Response {
+    let a = match internal_caller(&state, &headers).await {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:acme:schedules:write"),
+    )
+    .await
+    {
+        return resp.into_response();
+    }
     let renewed = sweep(&state).await;
     Json(ScheduleRunResponse {
         renewed,
         status: "completed".to_string(),
     })
     .into_response()
+}
+
+/// The internal-route caller identity: the TLS-injected workload certificate
+/// resolved against the boot-loaded registry map, else a verified bearer.
+///
+/// Returns `Err(Response)` (401) when neither credential authenticates.
+async fn internal_caller(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<sentin8::auth::client::AuthContext, Response> {
+    match sentin8::auth::client::resolve_workload_identity(&state.workloads, headers).await {
+        Ok(Some(identity)) => Ok(sentin8::auth::client::AuthContext::from_workload(
+            identity, None,
+        )),
+        Ok(None) => sentin8::auth::client::verify_bearer_token(&state.config.auth_client, headers)
+            .await
+            .map_err(|(status, msg)| (status, msg).into_response()),
+        Err((status, msg)) => Err((status, msg).into_response()),
+    }
 }
 
 /// The leaf-cert renewal sweep (SDD §2.5) - one pass: scan the

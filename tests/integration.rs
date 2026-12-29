@@ -247,11 +247,13 @@ mod tests {
         let config = mk_config_mode("classical");
         config.init_dirs().unwrap();
         let ca1 = CaHierarchy::ensure(&config).unwrap();
-        let intermediate_minted =
-            parse_first_cert(ca1.intermediate_ca_pem().as_bytes());
+        let intermediate_minted = parse_first_cert(ca1.intermediate_ca_pem().as_bytes());
         let minted_subject = intermediate_minted.tbs_certificate().subject().to_string();
         // RFC 4514 display order (most-specific attribute first).
-        assert_eq!(minted_subject, "C=CA,O=Sentin8,OU=Sentin8:ACME,CN=Sentin8 Classical Intermediate CA");
+        assert_eq!(
+            minted_subject,
+            "C=CA,O=Sentin8,OU=Sentin8:ACME,CN=Sentin8 Classical Intermediate CA"
+        );
 
         // Flip the env AFTER the mint: the mode word changes, but the
         // loaded hierarchy's reconstruction must still mirror the
@@ -361,11 +363,7 @@ mod tests {
         match CaFamily::ensure(&config).unwrap() {
             CaFamily::Pq(ca) => {
                 let (leaf_pem, _key) = ca
-                    .sign_leaf(
-                        "valkey-server.test",
-                        &["localhost".to_string()],
-                        90,
-                    )
+                    .sign_leaf("valkey-server.test", &["localhost".to_string()], 90)
                     .unwrap();
                 let leaf = parse_first_cert(&leaf_pem);
                 // End-entity: BasicConstraints CA flag FALSE. The x509-cert
@@ -386,16 +384,12 @@ mod tests {
                 let tbs = leaf.tbs_certificate();
                 let bc = tbs
                     .extensions()
-                    .and_then(|exts| {
-                        exts.iter()
-                            .find(|e| e.extn_id.to_string() == "2.5.29.19")
-                    })
+                    .and_then(|exts| exts.iter().find(|e| e.extn_id.to_string() == "2.5.29.19"))
                     .expect("leaf must carry BasicConstraints");
-                let bc_val =
-                    <x509_cert::ext::pkix::BasicConstraints as der::Decode>::from_der(
-                        bc.extn_value.as_bytes(),
-                    )
-                    .unwrap();
+                let bc_val = <x509_cert::ext::pkix::BasicConstraints as der::Decode>::from_der(
+                    bc.extn_value.as_bytes(),
+                )
+                .unwrap();
                 assert!(!bc_val.ca, "end-entity leaf must have ca:false");
             }
             CaFamily::Classical(_) => panic!("exclusive mode must dispatch to the PQ family"),
@@ -529,7 +523,10 @@ mod tests {
             "172.32.0.1",
             "172.15.0.1",
         ] {
-            assert!(!acme::is_builtin_local(host), "{host} must NOT be builtin-local");
+            assert!(
+                !acme::is_builtin_local(host),
+                "{host} must NOT be builtin-local"
+            );
         }
     }
 
@@ -566,10 +563,10 @@ mod tests {
 
         // (force_internal, upstream) -> may relay externally?
         for (force, upstream, expected) in [
-            (false, None, false),        // no way out: reject
-            (false, Some(url), true),    // the only permitted combination
-            (true, None, false),         // air-gapped
-            (true, Some(url), false),    // override beats a live upstream
+            (false, None, false),     // no way out: reject
+            (false, Some(url), true), // the only permitted combination
+            (true, None, false),      // air-gapped
+            (true, Some(url), false), // override beats a live upstream
         ] {
             let mut config = mk_config();
             config.force_internal = force;
@@ -608,8 +605,12 @@ mod tests {
         // The two accounts live in different directories - a switch can
         // never present one directory's kid to the other.
         assert_ne!(staging_account, production_account);
-        assert!(staging_account.to_string_lossy().contains("/upstream/staging/"));
-        assert!(production_account.to_string_lossy().contains("/upstream/production/"));
+        assert!(staging_account
+            .to_string_lossy()
+            .contains("/upstream/staging/"));
+        assert!(production_account
+            .to_string_lossy()
+            .contains("/upstream/production/"));
 
         // force_internal wins: no outbound path, so nothing is namespaced
         // by a directory the box cannot reach.
@@ -1853,7 +1854,10 @@ mod tests {
     /// RFC 8555 §8.1: the digest half is the RFC 7638 thumbprint itself
     /// (b64url of one SHA-256 over the canonical JWK) - no second hash.
     fn key_authorization_of(token: &str, key: &p256::ecdsa::SigningKey) -> String {
-        format!("{token}.{}", sentin8_acme_server::upstream::jwk_thumbprint(key))
+        format!(
+            "{token}.{}",
+            sentin8_acme_server::upstream::jwk_thumbprint(key)
+        )
     }
 
     /// Regression (live incident 2026-12-28, ACMT-1): the leaf renewal sweep
@@ -2345,6 +2349,61 @@ mod tests {
                 certs_after.len(),
                 certs_before.len(),
                 "reuse must not mint another certificate"
+            );
+
+            std::fs::remove_dir_all(&config.data_dir).ok();
+        });
+    }
+
+    /// The internal renewal-sweep route is authenticated (hardening §3.20):
+    /// an anonymous caller (no certificate, no bearer) is refused 401 before
+    /// any sweep runs, and a certificate for an unenrolled workload is
+    /// refused by the registry lookup (fail-closed).
+    #[test]
+    fn internal_schedules_run_requires_an_authenticated_caller() {
+        install_provider();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            use sentin8_acme_server::ca::CaFamily;
+            use sentin8_acme_server::state::AppState;
+
+            let config = mk_config();
+            config.init_dirs().unwrap();
+            let ca_family = CaFamily::ensure(&config).unwrap();
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgresql://unused@localhost/none")
+                .unwrap();
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+
+            // No credential at all.
+            let resp = sentin8_acme_server::acme::internal_schedules_run(
+                axum::extract::State(state.clone()),
+                axum::http::HeaderMap::new(),
+                axum::Json(serde_json::json!({})),
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::UNAUTHORIZED,
+                "an anonymous caller must not trigger the renewal sweep"
+            );
+
+            // A certificate naming a workload the registry does not know.
+            let resp = sentin8_acme_server::acme::internal_schedules_run(
+                axum::extract::State(state.clone()),
+                headers_with_workload("not-enrolled"),
+                axum::Json(serde_json::json!({})),
+            )
+            .await;
+            assert_eq!(
+                resp.status(),
+                axum::http::StatusCode::UNAUTHORIZED,
+                "an unenrolled workload certificate must be refused (fail-closed)"
             );
 
             std::fs::remove_dir_all(&config.data_dir).ok();

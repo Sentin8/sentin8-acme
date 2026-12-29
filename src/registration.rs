@@ -83,7 +83,7 @@ const POLICIES: &[PolicySetDecl] = &[
         // Actions carry the acme service name (scope convention
         // {vertical}:{service}:{resource}:{action}). The registered admin
         // role is `sentin8:acme:admin`.
-        policies: "permit(principal, action == Action::\"sentin8:acme:admin\", resource) when { principal.scopes.contains(\"sentin8:acme:admin\") };\npermit(principal, action == Action::\"sentin8:acme:read\", resource) when { principal.scopes.contains(\"sentin8:acme:read\") };",
+        policies: "permit(principal, action == Action::\"sentin8:acme:admin\", resource) when { principal.scopes.contains(\"sentin8:acme:admin\") };\npermit(principal, action == Action::\"sentin8:acme:read\", resource) when { principal.scopes.contains(\"sentin8:acme:read\") };\npermit(principal, action == Action::\"sentin8:acme:schedules:write\", resource) when { principal.scopes.contains(\"sentin8:acme:schedules:write\") };",
         schema: None,
         mode: "enforced",
         default_enabled: true,
@@ -122,7 +122,13 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
         scopes: &["sentin8:bus:consume", "sentin8:stat:measure"],
     },
     // Cron schedule self-registration the boot registers the
-    // recurring leaf-cert renewal sweep with Cron.
+    // recurring leaf-cert renewal sweep with Cron. The cron workload's
+    // certificate carries this owner-granted scope into
+    // `POST /v1/internal/schedules/run`.
+    sentin8::registration::M2mGrant {
+        workload: "sentin8:cron",
+        scopes: &["sentin8:acme:schedules:write"],
+    },
     sentin8::registration::M2mGrant {
         workload: "acme-cron",
         scopes: &["sentin8:cron:write"],
@@ -139,7 +145,7 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
 /// With no `--section` argument, outputs the full registration object.
 /// With `--section=<name>`, outputs only that section as a standalone JSON value.
 pub fn print(section: Option<String>) -> anyhow::Result<()> {
-        // The utoipa dump lives OUTSIDE this file (OPENAPI_DUMP static in
+    // The utoipa dump lives OUTSIDE this file (OPENAPI_DUMP static in
     // main.rs/lib.rs): test harnesses embedding this file via #[path] carry
     // neither the static nor the openapi module and never print a spec.
     #[cfg(not(test))]
