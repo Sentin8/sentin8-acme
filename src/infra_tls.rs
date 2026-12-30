@@ -210,20 +210,26 @@ pub fn ensure_infra_tls(
     // before any leaf mint path can run (the chicken-and-egg of the per-mode
     // split: the CLI pre-mint runs BEFORE the acme service ever boots).
     //
-    // the infra plane mints through the ACTIVE mode's family
-    // (classical → ECDSA, hybrid/exclusive → the PQ chain). The Rust
-    // client plane presenting these keys can do PQ TLS: the sqlx
-    // PostgreSQL transport is native-tls (system OpenSSL 3.5.x, which
-    // parses ML-DSA-65 client keys and verifies ML-DSA chains -
-    // live-verified), and every rustls surface runs the platform's
-    // pure-Rust PQ provider. The chain copy publishes the
-    // ACTIVE family's chain so it chains the leafs this pass mints.
-    let family = crate::ca::CaFamily::ensure(config)?;
-    std::fs::write(
-        ca_dir.join("root-ca.crt"),
-        family.ca_chain_pem_for_config(config)?,
-    )
-    .map_err(|e| format!("publish CA chain: {e}"))?;
+    // The infra plane is internal, so it ALWAYS mints from the PQ family
+    // (DESIGN §4.1d) - independent of SENTIN8_TLS_PQ_MODE. The Rust client
+    // plane presents ML-DSA keys and verifies ML-DSA chains (sqlx
+    // native-tls / OpenSSL 3.5.x; the rustls surfaces run the platform PQ
+    // provider).
+    let pq_config = config.for_store_mode(crate::ca::Family::Pq.store_mode())?;
+    let pq_family =
+        crate::ca::CaFamily::ensure_family(&pq_config, crate::ca::Family::Pq)?;
+    let edge_config = config.for_store_mode(crate::ca::Family::Edge.store_mode())?;
+    let edge_family =
+        crate::ca::CaFamily::ensure_family(&edge_config, crate::ca::Family::Edge)?;
+    // Publish BOTH roots + intermediates in one bundle (DESIGN §4.1d): any
+    // verifier that trusts the bundle chains a leaf of either family.
+    let mut bundle = pq_family.ca_chain_pem_for_config(&pq_config)?;
+    bundle.extend_from_slice(&edge_family.ca_chain_pem_for_config(&edge_config)?);
+    std::fs::write(ca_dir.join("root-ca.crt"), bundle)
+        .map_err(|e| format!("publish CA chain: {e}"))?;
+    // The per-leaf helpers below run against the PQ-scoped config so the
+    // reuse predicate compares against the PQ intermediate.
+    let config = &pq_config;
     let report = EnsureReport {
         server_cert: ensure_leaf(
             config,
@@ -353,13 +359,12 @@ fn m2m_identity_dir() -> PathBuf {
     PathBuf::from(sentin8::config::m2m_credentials_dir())
 }
 
-/// The infra plane's CA family - the ACTIVE mode's family (
-/// the sqlx transport is native-tls, system OpenSSL 3.5.x, so the client
-/// plane presents ML-DSA keys and verifies ML-DSA chains; every infra
-/// mint site resolves through this one function, never an ad-hoc family
-/// choice).
+/// The infra plane's CA family - the `pq` family ALWAYS (DESIGN §4.1d):
+/// the infra plane is internal, so it never uses the transport mode's
+/// family. Every infra mint site resolves through this one function, never
+/// an ad-hoc family choice.
 fn infra_ca_family(config: &AcmeConfig) -> Result<CaFamily, String> {
-    CaFamily::ensure(config)
+    CaFamily::ensure_family(config, crate::ca::Family::Pq)
 }
 
 /// Mint a named leaf when missing/exiring; return its cert path + whether

@@ -12,12 +12,17 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Install the Root CA into the OS trust store.
-/// Returns Ok(()) on success, Err(message) on failure.
-pub fn install_to_os_trust_store(ca_cert_path: &Path) -> Result<(), String> {
+/// Install the Root CA into the OS trust store, with a family-namespaced
+/// anchor filename (DESIGN §4.1d: the PQ and edge roots are distinct CAs;
+/// installing both must not overwrite one anchor).
+pub fn install_to_os_trust_store_family(
+    ca_cert_path: &Path,
+    family_word: &str,
+) -> Result<(), String> {
+    let dest = format!("/usr/local/share/ca-certificates/sentin8-{family_word}-root-ca.crt");
     #[cfg(target_os = "linux")]
     {
-        install_linux(ca_cert_path)
+        install_linux_to(ca_cert_path, &dest)
     }
     #[cfg(target_os = "macos")]
     {
@@ -34,8 +39,14 @@ pub fn install_to_os_trust_store(ca_cert_path: &Path) -> Result<(), String> {
     }
 }
 
+/// Install the Root CA into the OS trust store (legacy single-family
+/// signature - delegates to the PQ family anchor).
+pub fn install_to_os_trust_store(ca_cert_path: &Path) -> Result<(), String> {
+    install_to_os_trust_store_family(ca_cert_path, "pq")
+}
+
 #[cfg(target_os = "linux")]
-fn install_linux(ca_cert_path: &Path) -> Result<(), String> {
+fn install_linux_to(ca_cert_path: &Path, dest: &str) -> Result<(), String> {
     // Detect the distribution's trust store path.
     if Path::new("/usr/local/share/ca-certificates").exists() {
         // Debian/Ubuntu
@@ -43,7 +54,6 @@ fn install_linux(ca_cert_path: &Path) -> Result<(), String> {
         // gives write access to /usr/local/share/ca-certificates/ and allows
         // running `update-ca-certificates` via sudo (NOPASSWD sudoers drop-in).
         // No root privileges needed for the acme process itself.
-        let dest = "/usr/local/share/ca-certificates/sentin8-local-ca.crt";
         std::fs::copy(ca_cert_path, dest).map_err(|e| {
             format!("copy CA cert: {e} - run infra/scripts/add-user-certadmins.sh first")
         })?;
@@ -147,22 +157,29 @@ fn install_windows(ca_cert_path: &Path) -> Result<(), String> {
 /// Install the Root CA into the Chromium/NSS trust store (~/.pki/nssdb).
 /// This makes Chromium-based browsers trust the CA.
 pub fn install_to_nss(ca_cert_path: &Path) -> Result<(), String> {
+    install_to_nss_family(ca_cert_path, "pq", "Sentin8 Local CA")
+}
+
+/// Install a Root CA into the Chromium/NSS store under a family-scoped
+/// nickname (DESIGN §4.1d - the edge and PQ roots are distinct anchors).
+pub fn install_to_nss_family(
+    ca_cert_path: &Path,
+    family_word: &str,
+    legacy_nick: &str,
+) -> Result<(), String> {
+    let nick = format!("Sentin8 {family_word} Root CA");
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
     let nss_db = format!("{home}/.pki/nssdb");
 
     // Ensure the NSS db exists
     std::fs::create_dir_all(&nss_db).map_err(|e| format!("create nssdb: {e}"))?;
 
-    // Remove existing entry (ignore errors)
-    let _ = Command::new("certutil")
-        .args([
-            "-d",
-            &format!("sql:{nss_db}"),
-            "-D",
-            "-n",
-            "Sentin8 Local CA",
-        ])
-        .output();
+    // Remove existing entries (ignore errors)
+    for rm in [nick.as_str(), legacy_nick] {
+        let _ = Command::new("certutil")
+            .args(["-d", &format!("sql:{nss_db}"), "-D", "-n", rm])
+            .output();
+    }
 
     // Add the CA. Trust flags "CT,c,c":
     //   C  = valid CA (certificate issuer)
@@ -179,7 +196,7 @@ pub fn install_to_nss(ca_cert_path: &Path) -> Result<(), String> {
             "-t",
             "CT,c,c",
             "-n",
-            "Sentin8 Local CA",
+            &nick,
             "-i",
         ])
         .arg(ca_cert_path)
@@ -206,6 +223,15 @@ pub fn install_to_nss(ca_cert_path: &Path) -> Result<(), String> {
 /// chain (leaf → intermediate → root) - serving the intermediate in the
 /// TLS handshake is not always sufficient for Chromium's cert verifier.
 pub fn install_intermediate_to_nss(ca_cert_path: &Path) -> Result<(), String> {
+    install_intermediate_to_nss_family(ca_cert_path, "pq")
+}
+
+/// Family-scoped intermediate NSS install (DESIGN §4.1d).
+pub fn install_intermediate_to_nss_family(
+    ca_cert_path: &Path,
+    family_word: &str,
+) -> Result<(), String> {
+    let nick = format!("Sentin8 {family_word} Intermediate CA");
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
     let nss_db = format!("{home}/.pki/nssdb");
 
@@ -213,13 +239,7 @@ pub fn install_intermediate_to_nss(ca_cert_path: &Path) -> Result<(), String> {
 
     // Remove existing entry (ignore errors)
     let _ = Command::new("certutil")
-        .args([
-            "-d",
-            &format!("sql:{nss_db}"),
-            "-D",
-            "-n",
-            "Sentin8 Intermediate CA",
-        ])
+        .args(["-d", &format!("sql:{nss_db}"), "-D", "-n", &nick])
         .output();
 
     let output = Command::new("certutil")
@@ -230,7 +250,7 @@ pub fn install_intermediate_to_nss(ca_cert_path: &Path) -> Result<(), String> {
             "-t",
             "CT,c,c",
             "-n",
-            "Sentin8 Intermediate CA",
+            &nick,
             "-i",
         ])
         .arg(ca_cert_path)

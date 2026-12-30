@@ -1038,11 +1038,15 @@ tenant `auth`/`bff`/app hostnames). The exact predicate lives in one
 function (`acme::family_for`) so the signer and the TLS resolver's leaf
 gate read the same answer.
 
-**Separate CA stores per family.** `{acme_data_dir}/pq/ca/` and
-`{acme_data_dir}/edge/ca/` each hold their own root, intermediate, and
-key. A leaf is stored under the family that signed it (`metadata.family`
-+ `metadata.pq_mode`); reuse-before-mint matches both. The two families
-never share a key, a subject, or a directory.
+**Separate CA hierarchies per family.** Each family lives in its own CA
+store directory - the PQ family under `{acme_data_dir}/exclusive/`, the
+edge family under `{acme_data_dir}/classical/` - so the trust anchors
+already installed in OS/NSS stay valid (the existing `classical` store
+IS the edge hierarchy, the existing `exclusive` store IS the PQ
+hierarchy). Each holds its own root, intermediate, and key. A leaf is
+recorded with `metadata.family` and `metadata.pq_mode`; reuse-before-mint
+matches the family. The two families never share a key, a subject, or a
+directory.
 
 **The infra plane mints `pq` always** - independent of
 `SENTIN8_TLS_PQ_MODE`. The PostgreSQL/Valkey server and client pairs,
@@ -1064,6 +1068,15 @@ iterates every PEM block), `rustls::RootCertStore`
 (`pem_slice_iter`), and valkey-glide (`tls_ca_cert` accepts repeated
 calls). `openssl`/native-tls consumers also parse the full bundle.
 
+The boot-time trust-store install names each anchor by its family
+(`sentin8-{classical,exclusive}-root-ca.crt`, NSS nicknames `Sentin8
+{Classical,Exclusive} Root CA` / `Intermediate CA`) so installing both
+roots never has the second overwrite the first. The OS store receives both
+roots; Chromium/NSS receives the edge root + intermediate (the browser
+plane). A persisted workload mTLS pair is an internal identity, so the M2M
+load path refuses a pair whose leaf is not ML-DSA-65-signed and re-mints it
+(the `pq` family invariant, group DESIGN §7).
+
 **The transport mode is now only about transport.**
 `SENTIN8_TLS_PQ_MODE` selects key-exchange groups and TLS versions for a
 listener (`crypto.rs`). It no longer selects a CA family (§4.1d selects
@@ -1072,6 +1085,22 @@ A `classical` fleet therefore still serves PQ-signed internal leaves over
 TLS 1.2/1.3 classical key exchange - the leaf's signature family and the
 handshake's KEX family are independent, and the platform's provider
 verifies PQ-signed chains in every mode.
+
+**The per-plane transport defaults are `internal exclusive, external
+hybrid`.** With `SENTIN8_TLS_PQ_MODE` unset, `sentin8_config::pq_mode_for`
+resolves the plane default: the INTERNAL plane (service-to-service and
+infra traffic, every peer platform-controlled) is `exclusive`
+(X25519MLKEM768 only, TLS 1.3, no classical fallback); the EDGE plane
+(browser and unmanaged clients) is `hybrid` (X25519MLKEM768 with the
+classical fallback). `sentin8_tls::crypto::sentin8_pq_provider_for` /
+`sentin8_tls_versions_for` take the `TlsPlane` so a listener selects its
+plane's provider; the proxy's edge acceptor calls them with `TlsPlane::Edge`
+(the `hybrid` default), and the embedded service listener derives its plane
+from the service identity (`sentin8_config::tls_plane_for_service` -
+`BROWSER_REACHED_SERVICES` = the same browser-reached set `family_for`
+uses, `sentin8:auth`/`bff`/`web`/`app`/`dash`). An explicit
+`SENTIN8_TLS_PQ_MODE` overrides both plane defaults (`classical` remains
+the operator's emergency rollback).
 
 ### 4.2 Upstream ACME relay
 

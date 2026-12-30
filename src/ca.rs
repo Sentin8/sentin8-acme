@@ -60,6 +60,21 @@ pub fn ca_subject_common_names_for(config: &AcmeConfig) -> (String, String) {
     )
 }
 
+/// [`ca_subject_common_names_for`] for a named certificate FAMILY - the
+/// display-name helper the admin UI cards use (DESIGN §4.1d). The PQ family
+/// lives under the `exclusive` store (`Sentin8 Exclusive ...`), the edge
+/// family under `classical` (`Sentin8 Classical ...`).
+pub fn ca_subject_common_names_for_family(family: Family) -> (String, String) {
+    let word = match family {
+        Family::Pq => "Exclusive",
+        Family::Edge => "Classical",
+    };
+    (
+        format!("Sentin8 {word} Root CA"),
+        format!("Sentin8 {word} Intermediate CA"),
+    )
+}
+
 /// [`ca_subject_common_names_for`] over the ACTIVE-mode config - the
 /// display-name helper (the admin UI cards, tests pinning the env).
 pub fn ca_subject_common_names() -> (String, String) {
@@ -76,17 +91,61 @@ pub fn ca_subject_common_names() -> (String, String) {
     ca_subject_common_names_for(&cfg)
 }
 
-/// The ACTIVE mode's CA family - the ONE dispatch every mint-or-load
-/// site goes through. `classical` mints through the
-/// ECDSA `CaHierarchy` (rcgen); `hybrid`/`exclusive` through the PQ
-/// `PqCaHierarchy` (SLH-DSA root / ML-DSA-65 intermediate + leafs). A
-/// mint path that hardcodes a hierarchy type is a defect: a posture
-/// flip (`SENTIN8_TLS_PQ_MODE`) would mint leafs the trust store cannot
-/// chain.
+/// The certificate family - a property of the PLANE, never of the transport
+/// mode (DESIGN §4.1d).
 ///
-/// The family is resolved ONCE per call from `sentin8::config::pq_mode()`
-/// - the same knob that scopes the per-mode data dir - so the
-/// hierarchy and its store can never disagree.
+/// `Pq` is the SLH-DSA-SHA2-128s root / ML-DSA-65 intermediate + leaves chain
+/// and serves every INTERNAL identity: service hostnames, workload mTLS
+/// pairs, ACME's own `-tls` pair, the infra plane (PostgreSQL, Valkey,
+/// operator/admin pairs). `Edge` is the ECDSA P-256 chain and serves every
+/// BROWSER-REACHED name, because an unmanaged browser cannot verify an
+/// ML-DSA chain (measured live: `ERR_CERT_AUTHORITY_INVALID` with the
+/// exclusive root installed). `SENTIN8_TLS_PQ_MODE` selects only the
+/// key-exchange groups and TLS versions of a listener - it never selects a
+/// family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Internal identity - the post-quantum signature chain.
+    Pq,
+    /// Browser-reached name - the ECDSA chain an unmanaged browser verifies.
+    Edge,
+}
+
+impl Family {
+    /// Stable name, as carried in certificate metadata (`metadata.family`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pq => "pq",
+            Self::Edge => "edge",
+        }
+    }
+
+    /// The CA store directory word this family lives under: the PQ family
+    /// keeps the pre-staged `exclusive` store, the edge family the
+    /// `classical` store, so the trust anchors already installed in OS/NSS
+    /// stay valid.
+    pub fn store_mode(&self) -> &'static str {
+        match self {
+            Self::Pq => "exclusive",
+            Self::Edge => "classical",
+        }
+    }
+
+    /// Parse a metadata family word; an unknown or absent value resolves to
+    /// `pq` - the internal default (a legacy record predates the split and
+    /// was minted from the transport-mode family, which is the PQ chain on
+    /// every shipped fleet).
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "edge" => Self::Edge,
+            _ => Self::Pq,
+        }
+    }
+}
+
+/// The CA family - the ONE dispatch every mint-or-load site goes through. A
+/// mint path that hardcodes a hierarchy type is a defect: the trust store
+/// cannot chain a leaf from the other family.
 pub enum CaFamily {
     /// The ECDSA P-256 chain (rcgen).
     Classical(CaHierarchy),
@@ -95,8 +154,21 @@ pub enum CaFamily {
 }
 
 impl CaFamily {
+    /// Resolve + ensure a NAMED certificate family (load-if-exists, else
+    /// mint) under that family's own store directory. This is the ONE
+    /// dispatch every mint site goes through (DESIGN §4.1d).
+    pub fn ensure_family(config: &AcmeConfig, family: Family) -> Result<Self, String> {
+        let scoped = config.for_store_mode(family.store_mode())?;
+        match family {
+            Family::Edge => Ok(Self::Classical(CaHierarchy::ensure(&scoped)?)),
+            Family::Pq => Ok(Self::Pq(crate::pq_ca::PqCaHierarchy::ensure(&scoped)?)),
+        }
+    }
+
     /// Resolve + ensure the ACTIVE mode's family (load-if-exists, else
-    /// mint). Errors verbatim from the underlying hierarchy ensure.
+    /// mint). Kept for the offline `--ensure-ca` compatibility path and the
+    /// tests that pin a named mode; runtime mint sites call
+    /// [`Self::ensure_family`].
     pub fn ensure(config: &AcmeConfig) -> Result<Self, String> {
         match sentin8::config::pq_mode().as_str() {
             "classical" => Ok(Self::Classical(CaHierarchy::ensure(config)?)),

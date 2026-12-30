@@ -199,36 +199,53 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
     let addr = format!("0.0.0.0:{}", config.port);
     tracing::info!("acme listening on {addr}");
 
-    // Generate or load the ACTIVE mode's CA family (classical →
-    // ECDSA `CaHierarchy`, hybrid/exclusive → PQ `PqCaHierarchy` - the
-    // service-plane leafs this instance serves must match the mode).
-    // the family is served AS RESOLVED - `AppState.ca`
-    // dispatches every runtime mint/sign call to the family's
-    // hierarchy, so an exclusive-mode instance mints and serves
-    // ML-DSA leafs end to end (the acme service plane terminates
-    // through sentin8-tls, which presents ML-DSA keys and verifies
-    // PQ chains through its provider).
-    let ca = crate::ca::CaFamily::ensure(&config)
-        .map_err(|e| anyhow::anyhow!("CA init: {e}"))?;
+    // Ensure BOTH certificate families at boot (DESIGN §4.1d): the `pq`
+    // chain (internal identities) and the `edge` chain (browser-reached
+    // names). Each family lives in its own store directory and is minted on
+    // demand if absent, so both are always available.
+    let ca_pq = crate::ca::CaFamily::ensure_family(&config, crate::ca::Family::Pq)
+        .map_err(|e| anyhow::anyhow!("PQ CA init: {e}"))?;
+    let ca_edge = crate::ca::CaFamily::ensure_family(&config, crate::ca::Family::Edge)
+        .map_err(|e| anyhow::anyhow!("Edge CA init: {e}"))?;
+    // The internal plane's own material (acme's bootstrap leaf and -tls
+    // pair) is minted from the PQ family.
+    let ca = &ca_pq;
 
-    // Install CA into trust store (best-effort)
+    // Install CA into trust store (best-effort): the edge root in the OS/NSS
+    // store (the browser plane) and the PQ root in the OS store (the internal
+    // plane). A system verifier that trusts both verifies either family.
     if config.install_trust_store {
-        let ca_path = config.root_ca_cert_path();
-        match crate::truststore::install_to_os_trust_store(&ca_path) {
-            Ok(()) => tracing::info!("Root CA installed into OS trust store"),
-            Err(e) => tracing::warn!("OS trust-store install failed: {e} - run acme with root privileges to install automatically"),
+        let edge_root = config
+            .for_store_mode(crate::ca::Family::Edge.store_mode())
+            .map(|c| c.root_ca_cert_path())
+            .unwrap_or_else(|_| config.root_ca_cert_path());
+        let pq_root = config
+            .for_store_mode(crate::ca::Family::Pq.store_mode())
+            .map(|c| c.root_ca_cert_path())
+            .unwrap_or_else(|_| config.root_ca_cert_path());
+        // The two roots are distinct CAs: install each under its own
+        // family-namespaced anchor so neither overwrites the other.
+        for (root, word) in [(&edge_root, "classical"), (&pq_root, "exclusive")] {
+            if let Err(e) = crate::truststore::install_to_os_trust_store_family(root, word) {
+                tracing::warn!(error = %e, "OS trust-store install failed - run acme with root privileges to install automatically");
+            }
         }
-        match crate::truststore::install_to_nss(&ca_path) {
-            Ok(()) => tracing::info!("Root CA installed into NSS trust store"),
+        // Browser (NSS): the edge root + intermediate (Chromium verifies
+        // the browser-reached names with the classical chain).
+        match crate::truststore::install_to_nss_family(&edge_root, "classical", "Sentin8 Local CA") {
+            Ok(()) => tracing::info!("Edge root CA installed into NSS trust store"),
             Err(e) => tracing::warn!("NSS trust-store install failed: {e}"),
         }
         // Also install the Intermediate CA into NSS - Chromium needs it to
         // build the full chain (leaf → intermediate → root) even though the
         // intermediate is served in the TLS handshake. Some Chromium versions
         // don't use the handshake intermediate for trust-building.
-        let int_path = config.intermediate_ca_cert_path();
-        match crate::truststore::install_intermediate_to_nss(&int_path) {
-            Ok(()) => tracing::info!("Intermediate CA installed into NSS trust store"),
+        let edge_int = config
+            .for_store_mode(crate::ca::Family::Edge.store_mode())
+            .map(|c| c.intermediate_ca_cert_path())
+            .unwrap_or_else(|_| config.intermediate_ca_cert_path());
+        match crate::truststore::install_intermediate_to_nss_family(&edge_int, "classical") {
+            Ok(()) => tracing::info!("NSS intermediate install ok"),
             Err(e) => tracing::warn!("NSS intermediate install failed: {e}"),
         }
     }
@@ -344,7 +361,8 @@ pub async fn serve(config: AcmeConfig) -> anyhow::Result<()> {
 
     let mut state = AppState::with_state(
         config,
-        ca,
+        ca_pq,
+        ca_edge,
         pool.clone(),
         Some(policy_engine),
         exposure,

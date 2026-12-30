@@ -63,21 +63,31 @@ pub async fn get_admin_ui(
     )
     .await?;
     let proxy_mode = !state.config.upstream_directory_url.is_empty();
-    let (root_cn, intermediate_cn) = crate::ca::ca_subject_common_names();
+    let (root_cn, intermediate_cn) =
+        crate::ca::ca_subject_common_names_for_family(crate::ca::Family::Pq);
+    let (edge_root_cn, _) =
+        crate::ca::ca_subject_common_names_for_family(crate::ca::Family::Edge);
     let def = match page.as_str() {
         "overview" => AdminPage::new("CA Overview")
             .widget(card(
-                "Root CA",
+                "Root CA (internal PQ)",
                 &format!(
                     "Subject: CN={root_cn}, O=Sentin8, C=CA\nFingerprint: {}",
-                    state.ca.root_ca_fingerprint()
+                    state.family_ca(crate::ca::Family::Pq).root_ca_fingerprint()
                 ),
             ))
             .widget(card(
-                "Intermediate CA",
+                "Intermediate CA (internal PQ)",
                 &format!(
                     "Subject: CN={intermediate_cn}, OU=Sentin8:ACME, O=Sentin8, C=CA\n\
-                     Signed by Root CA (5-year validity). Signs all leaf certificates."
+                     Signed by Root CA (5-year validity). Signs every internal leaf certificate."
+                ),
+            ))
+            .widget(card(
+                "Edge Root CA (browser)",
+                &format!(
+                    "Subject: CN={edge_root_cn}, O=Sentin8, C=CA\nFingerprint: {}",
+                    state.family_ca(crate::ca::Family::Edge).root_ca_fingerprint()
                 ),
             ))
             .widget(card(
@@ -184,7 +194,8 @@ pub async fn get_admin_data(
     .await?;
     let rows: Vec<serde_json::Value> = match resource.as_str() {
         "overview" => vec![serde_json::json!({
-            "root_ca_fingerprint": state.ca.root_ca_fingerprint(),
+            "root_ca_fingerprint": state.family_ca(crate::ca::Family::Pq).root_ca_fingerprint(),
+            "edge_root_ca_fingerprint": state.family_ca(crate::ca::Family::Edge).root_ca_fingerprint(),
             "proxy_mode": !state.config.upstream_directory_url.is_empty(),
             "leaf_cert_days": state.config.leaf_cert_days,
         })],

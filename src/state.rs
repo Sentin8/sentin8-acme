@@ -19,13 +19,15 @@ pub struct AppState {
     pub policy: std::sync::Arc<crate::policy::Engine>,
     /// Runtime configuration.
     pub config: AcmeConfig,
-    /// The ACTIVE mode's CA family the boot `ensure`
-    /// resolves `classical` → the ECDSA `CaHierarchy`, `hybrid`/
-    /// `exclusive` → the PQ `PqCaHierarchy`, and the runtime mint/
-    /// serve sites (`acme.rs` order issue, client-cert endpoint,
-    /// renewal sweep) call this field's `CaFamily` dispatch - the
-    /// runtime serves the family the active mode demands.
-    pub ca: CaFamily,
+    /// The `pq` CA family - the post-quantum chain (SLH-DSA root / ML-DSA-65
+    /// intermediate + leaves). Serves every INTERNAL identity: service
+    /// hostnames, workload mTLS pairs, ACME's own `-tls` pair, the infra
+    /// plane. Ensure at boot from `{acme_data_dir}/exclusive`.
+    pub ca_pq: CaFamily,
+    /// The `edge` CA family - the ECDSA chain an unmanaged browser verifies.
+    /// Serves browser-reached names (DESIGN §4.1d). Ensure at boot from
+    /// `{acme_data_dir}/classical`.
+    pub ca_edge: CaFamily,
     /// The upstream ACME relay (external domains, DESIGN §4.2). `None` when
     /// this deployment may not order externally - either
     /// `SENTIN8_ACME_FORCE_INTERNAL` is set or no upstream directory is
@@ -59,8 +61,8 @@ pub struct AppState {
 
 impl AppState {
     /// Build state with a fresh (empty) policy engine - tests only.
-    pub fn new(config: AcmeConfig, ca: CaFamily, pool: sqlx::PgPool) -> Self {
-        Self::with_policy_engine(config, ca, pool, None)
+    pub fn new(config: AcmeConfig, ca_pq: CaFamily, ca_edge: CaFamily, pool: sqlx::PgPool) -> Self {
+        Self::with_policy_engine(config, ca_pq, ca_edge, pool, None)
     }
 
     /// Build state over an EXISTING engine: the boot path loads ONE engine
@@ -69,13 +71,15 @@ impl AppState {
     /// non-negotiable). `engine` is `None` only for tests (`new`).
     pub fn with_policy_engine(
         config: AcmeConfig,
-        ca: CaFamily,
+        ca_pq: CaFamily,
+        ca_edge: CaFamily,
         pool: sqlx::PgPool,
         engine: Option<std::sync::Arc<crate::policy::Engine>>,
     ) -> Self {
         Self::with_state(
             config,
-            ca,
+            ca_pq,
+            ca_edge,
             pool,
             engine,
             sentin8::auth::workload_registry::ExposureMap::boot_load_empty("sentin8:acme"),
@@ -93,7 +97,8 @@ impl AppState {
     /// the caller, so boot never blocks on it.
     pub fn with_state(
         config: AcmeConfig,
-        ca: CaFamily,
+        ca_pq: CaFamily,
+        ca_edge: CaFamily,
         pool: sqlx::PgPool,
         engine: Option<std::sync::Arc<crate::policy::Engine>>,
         exposure: sentin8::auth::workload_registry::ExposureMap,
@@ -138,7 +143,8 @@ impl AppState {
                 auth_client: std::sync::Arc::new(config.auth_client.clone()),
             },
             config,
-            ca,
+            ca_pq,
+            ca_edge,
             upstream,
             issuer,
             nonces: RwLock::new(HashMap::new()),
@@ -160,6 +166,17 @@ impl AppState {
             workloads: sentin8::auth::workload_registry::WorkloadMap::boot_load_empty(
                 "sentin8:acme",
             ),
+        }
+    }
+}
+
+impl AppState {
+    /// The CA family a mint is dispatched to (DESIGN §4.1d): `Pq` for every
+    /// internal identity, `Edge` for a browser-reached name.
+    pub fn family_ca(&self, family: crate::ca::Family) -> &CaFamily {
+        match family {
+            crate::ca::Family::Pq => &self.ca_pq,
+            crate::ca::Family::Edge => &self.ca_edge,
         }
     }
 }

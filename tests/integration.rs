@@ -1619,7 +1619,8 @@ mod tests {
             // sign with the platform CA for the DOMAIN, but stamp the
             // metadata `source: "upstream"` (the reuse scan keys on the
             // metadata's source field, not the actual signature).
-            let ca_family = CaFamily::ensure(&config).unwrap();
+            let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
+            let ca_edge = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap();
             let (leaf_pem, key_pem) = ca_family
                 .sign_leaf("acme.local", &["acme.local".to_string()], 90)
                 .unwrap();
@@ -1653,7 +1654,7 @@ mod tests {
                 .max_connections(1)
                 .connect_lazy("postgresql://unused@localhost/none")
                 .unwrap();
-            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, ca_edge, pool));
 
             // FIRST order: store miss IS impossible here (seeded), so
             // this order rides reuse. Any upstream contact would be a
@@ -1712,12 +1713,13 @@ mod tests {
 
             let config = mk_config();
             config.init_dirs().unwrap();
-            let ca_family = CaFamily::ensure(&config).unwrap();
+            let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
+            let ca_edge = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap();
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_lazy("postgresql://unused@localhost/none")
                 .unwrap();
-            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, ca_edge, pool));
 
             let req = NewOrderRequest {
                 identifiers: vec![Identifier {
@@ -1783,7 +1785,7 @@ mod tests {
         config.init_dirs().unwrap();
         assert_eq!(config.issuer_env(), "staging");
 
-        let ca_family = CaFamily::ensure(&config).unwrap();
+        let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
         let (leaf_pem, key_pem) = ca_family
             .sign_leaf("example.dev", &["example.dev".to_string()], 90)
             .unwrap();
@@ -1882,12 +1884,13 @@ mod tests {
         rt.block_on(async {
             let config = mk_config();
             config.init_dirs().unwrap();
-            let ca_family = CaFamily::ensure(&config).unwrap();
+            let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
+            let ca_edge = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap();
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_lazy("postgresql://unused@localhost/none")
                 .unwrap();
-            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, ca_edge, pool));
 
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1903,10 +1906,11 @@ mod tests {
                 workload: Option<&str>,
                 now: u64,
             ) -> std::path::PathBuf {
-                let (cert_pem, key_pem) = CaFamily::ensure(config)
-                    .unwrap()
-                    .sign_leaf(domain, &[domain.to_string()], 90)
-                    .unwrap();
+                let (cert_pem, key_pem) =
+                    CaFamily::ensure_family(config, sentin8_acme_server::ca::Family::Pq)
+                        .unwrap()
+                        .sign_leaf(domain, &[domain.to_string()], 90)
+                        .unwrap();
                 let dir = config.cert_dir(id);
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(config.cert_path(id), cert_pem).unwrap();
@@ -1921,6 +1925,7 @@ mod tests {
                     "revoked": false,
                     "source": "local",
                     "issuer": "local",
+                    "family": "pq",
                 });
                 if let Some(w) = workload {
                     meta["workload"] = serde_json::Value::String(w.to_string());
@@ -2170,12 +2175,13 @@ mod tests {
             let mut config = mk_config();
             config.upstream_directory_url = format!("{base}/directory");
             config.init_dirs().unwrap();
-            let ca_family = CaFamily::ensure(&config).unwrap();
+            let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
+            let ca_edge = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap();
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_lazy("postgresql://unused@localhost/none")
                 .unwrap();
-            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, ca_edge, pool));
 
             let workload = "sentin8-web-tls";
             let domain = "chain8-admin.prod.example.test";
@@ -2193,6 +2199,7 @@ mod tests {
                 certificate: None,
                 created_at: 0,
                 workload: workload.into(),
+                family: String::new(),
             };
             let relay = RelayState {
                 order: UpstreamOrder {
@@ -2373,12 +2380,13 @@ mod tests {
 
             let config = mk_config();
             config.init_dirs().unwrap();
-            let ca_family = CaFamily::ensure(&config).unwrap();
+            let ca_family = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Pq).unwrap();
+            let ca_edge = CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap();
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .connect_lazy("postgresql://unused@localhost/none")
                 .unwrap();
-            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, pool));
+            let state = std::sync::Arc::new(AppState::new(config.clone(), ca_family, ca_edge, pool));
 
             // No credential at all.
             let resp = sentin8_acme_server::acme::internal_schedules_run(

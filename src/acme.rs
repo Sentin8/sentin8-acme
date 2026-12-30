@@ -136,6 +136,10 @@ pub struct OrderRecord {
     /// challenge notify, finalize and download compares it to the caller.
     #[serde(default)]
     pub workload: String,
+    /// The certificate family the order is issued under (`pq`/`edge`,
+    /// DESIGN §4.1d). Absent on a legacy record - re-derived at finalize.
+    #[serde(default)]
+    pub family: String,
 }
 
 /// `POST /acme/new-order` - create an order (RFC 8555 §7.1.3).
@@ -270,6 +274,13 @@ pub async fn new_order(
     let order_id = Uuid::new_v4().to_string();
     let authz_id = Uuid::new_v4().to_string();
     let base = format!("{}/acme", state.issuer);
+    // The certificate family is a property of the plane (DESIGN §4.1d): a
+    // browser-reached name gets the `edge` chain, every internal identity the
+    // `pq` chain. Stamped on the order so finalize re-derives the same answer.
+    let family = match req.identifiers.first() {
+        Some(first) => family_for(&state, &first.value).await,
+        None => crate::ca::Family::Pq,
+    };
 
     let order = OrderRecord {
         id: order_id.clone(),
@@ -280,6 +291,7 @@ pub async fn new_order(
         certificate: None,
         created_at: now_ts(),
         workload: workload.clone(),
+        family: family.as_str().to_string(),
     };
 
     // Store order
@@ -759,6 +771,11 @@ pub async fn finalize_order(
         .map(|i| i.value.clone())
         .collect();
 
+    // Re-derive the certificate family at finalize (defense in depth,
+    // DESIGN §4.1d): the plane decides, never the transport mode.
+    let family = family_for(&state, &domain).await;
+    let family_ca = state.family_ca(family);
+
     // Reuse-before-mint (DESIGN §4.0): when a non-revoked,
     // unexpired certificate for the SAME domain already exists in the
     // store, finalize the order against it - no new signing, no new cert
@@ -766,9 +783,13 @@ pub async fn finalize_order(
     // boot, so restart/reset re-requests must be idempotent; without
     // reuse, every re-request minted a fresh leaf + directory
     // (52,761 dirs / 650 MB observed before this rule).
-    if let Some((existing_id, _existing_domain)) =
-        find_reusable_cert_for(&state.config, &domain, "local", Some(&order.workload))
-    {
+    if let Some((existing_id, _existing_domain)) = find_reusable_cert_for_family(
+        &state.config,
+        &domain,
+        "local",
+        Some(&order.workload),
+        family,
+    ) {
         tracing::info!(domain = %domain, cert_id = %existing_id, "reuse-before-mint: returning existing certificate");
         order.status = "valid".into();
         order.certificate = Some(format!("{}/acme/cert/{existing_id}", state.issuer));
@@ -784,10 +805,7 @@ pub async fn finalize_order(
 
     let cert_id = Uuid::new_v4().to_string();
     let (cert_pem, key_pem) =
-        match state
-            .ca
-            .sign_leaf(&domain, &san_names, state.config.leaf_cert_days)
-        {
+        match family_ca.sign_leaf(&domain, &san_names, state.config.leaf_cert_days) {
             Ok(c) => c,
             Err(e) => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, format!("sign cert: {e}"))
@@ -809,6 +827,7 @@ pub async fn finalize_order(
     let meta = serde_json::json!({
         "domain": domain,
         "pq_mode": sentin8::config::pq_mode(),
+        "family": family.as_str(),
         "issued_at": now_ts(),
         "expires_at": now_ts() + state.config.leaf_cert_days * 86400,
         "serial": cert_id,
@@ -974,7 +993,7 @@ pub async fn get_order(
     tag = "acme",
 )]
 pub async fn get_root_ca(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pem = state.ca.root_ca_pem();
+    let pem = state.family_ca(crate::ca::Family::Pq).root_ca_pem();
     (
         StatusCode::OK,
         [("Content-Type", "application/x-pem-file".to_string())],
@@ -993,7 +1012,7 @@ pub async fn get_root_ca(State(state): State<Arc<AppState>>) -> impl IntoRespons
     tag = "acme",
 )]
 pub async fn get_intermediate_ca(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let pem = state.ca.intermediate_ca_pem();
+    let pem = state.family_ca(crate::ca::Family::Pq).intermediate_ca_pem();
     (
         StatusCode::OK,
         [("Content-Type", "application/x-pem-file".to_string())],
@@ -1019,7 +1038,7 @@ pub async fn get_intermediate_ca(State(state): State<Arc<AppState>>) -> impl Int
     security(),
 )]
 pub async fn get_crl(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    match state.ca.crl_der() {
+    match state.family_ca(crate::ca::Family::Edge).crl_der() {
         Ok(der) => (
             StatusCode::OK,
             [("Content-Type", "application/pkix-crl".to_string())],
@@ -1335,7 +1354,10 @@ pub async fn issue_client_cert(
         }
     }
 
-    let (cert_pem, key_pem) = match state.ca.sign_client_leaf(&cn, days) {
+    // Client certificates are workload mTLS identity - an internal plane,
+    // so they are always minted from the PQ family (DESIGN §4.1d).
+    let ca_pq = state.family_ca(crate::ca::Family::Pq);
+    let (cert_pem, key_pem) = match ca_pq.sign_client_leaf(&cn, days) {
         Ok(c) => c,
         Err(e) => {
             return (
@@ -1355,6 +1377,7 @@ pub async fn issue_client_cert(
         "domain": cn,
         "kind": "client",
         "pq_mode": sentin8::config::pq_mode(),
+        "family": crate::ca::Family::Pq.as_str(),
         "issued_at": now_ts(),
         "expires_at": now_ts() + days * 86400,
         "serial": cert_id,
@@ -1395,6 +1418,53 @@ pub async fn issue_client_cert(
 /// cannot drift.
 pub fn is_builtin_local(domain: &str) -> bool {
     sentin8::config::is_builtin_local(domain)
+}
+
+/// The certificate family a hostname is minted under (DESIGN §4.1d).
+///
+/// The selector asks "does this name have an unmanaged browser peer": an
+/// `External` exposure, or a browser-reached service (`sentin8:auth`,
+/// `sentin8:bff`, `sentin8:web`, `sentin8:app`, `sentin8:dash` - the entry
+/// points a browser visits). Everything else is an internal identity and
+/// gets the `pq` chain. An unresolvable hostname fails to the internal
+/// default (`pq`), never to the weaker edge chain.
+pub async fn family_for(state: &AppState, hostname: &str) -> crate::ca::Family {
+    use crate::ca::Family;
+    let exposure = state
+        .exposure
+        .classify(hostname)
+        .await
+        .effective(sentinel_force_internal());
+    if matches!(
+        exposure,
+        sentin8::auth::workload_registry::Exposure::External
+    ) {
+        return Family::Edge;
+    }
+    // A built-in local name (localhost, *.local, RFC 1918) has no browser
+    // peer outside the box that already trusts the platform CA.
+    if is_builtin_local(hostname) {
+        return Family::Pq;
+    }
+    // Platform-plane hostnames resolve with zero I/O through the static
+    // mapping; tenant/app hostnames resolve through the Sys owner API.
+    match state.hosts.resolve(hostname).await {
+        Some(m) if is_browser_reached_service(&m.service) => Family::Edge,
+        _ => Family::Pq,
+    }
+}
+
+/// The force-internal override, read once so the selector and ACME's
+/// classification agree.
+fn sentinel_force_internal() -> bool {
+    sentin8::config::acme_force_internal()
+}
+
+/// Whether a resolved service is one an unmanaged browser visits directly.
+/// Delegates to the shared predicate so the signer and any other plane
+/// reader cannot drift (acme DESIGN §4.1d).
+fn is_browser_reached_service(service: &str) -> bool {
+    sentin8::config::is_browser_reached_service(service)
 }
 
 /// Whether the fleet OWNS `hostname` - the precondition for signing a
@@ -1559,6 +1629,27 @@ pub fn find_reusable_cert(
     find_reusable_cert_for(config, domain, required_source, None)
 }
 
+/// The certificate family a stored leaf was minted under (DESIGN §4.1d).
+///
+/// A record carrying `family` uses it; a legacy record (no `family`) is
+/// derived from its `source`/`pq_mode`: an upstream leaf is always `edge`,
+/// a local leaf is `pq` unless its posture stamp says `classical`.
+fn record_family(meta: &serde_json::Value) -> crate::ca::Family {
+    if let Some(f) = meta.get("family").and_then(|v| v.as_str()) {
+        return crate::ca::Family::parse(f);
+    }
+    let source = meta.get("source").and_then(|s| s.as_str()).unwrap_or("local");
+    if source == "upstream" {
+        return crate::ca::Family::Edge;
+    }
+    let mode = meta.get("pq_mode").and_then(|m| m.as_str()).unwrap_or("exclusive");
+    if mode == "classical" {
+        crate::ca::Family::Edge
+    } else {
+        crate::ca::Family::Pq
+    }
+}
+
 /// [`find_reusable_cert`] scoped to a workload (design §3.1 rule 4): an
 /// existing leaf answers an order only when its metadata `workload` equals
 /// the caller. Instances of one service keep sharing a leaf; two different
@@ -1569,8 +1660,24 @@ pub fn find_reusable_cert_for(
     required_source: &str,
     workload: Option<&str>,
 ) -> Option<(String, String)> {
+    let family = if required_source == "upstream" {
+        crate::ca::Family::Edge
+    } else {
+        crate::ca::Family::Pq
+    };
+    find_reusable_cert_for_family(config, domain, required_source, workload, family)
+}
+
+/// [`find_reusable_cert_for`] scoped to a certificate FAMILY (DESIGN §4.1d):
+/// a leaf minted for one plane never answers an order for the other.
+pub fn find_reusable_cert_for_family(
+    config: &crate::config::AcmeConfig,
+    domain: &str,
+    required_source: &str,
+    workload: Option<&str>,
+    required_family: crate::ca::Family,
+) -> Option<(String, String)> {
     let now = now_ts();
-    let active_mode = sentin8::config::pq_mode();
     let required_stamp = issuer_stamp(config, required_source);
     let dir = config.certs_dir();
     let mut best: Option<(u64, String)> = None;
@@ -1585,12 +1692,8 @@ pub fn find_reusable_cert_for(
         if meta.get("domain").and_then(|d| d.as_str()) != Some(domain) {
             continue;
         }
-        let cert_mode = meta
-            .get("pq_mode")
-            .and_then(|m| m.as_str())
-            .unwrap_or("classical");
-        if cert_mode != active_mode {
-            continue; // minted for a different transport posture - never reused
+        if record_family(&meta) != required_family {
+            continue; // minted for the other plane - never reused
         }
         // Issuer-checked reuse a cert only ends an
         // order of its OWN source AND its own directory. After a
@@ -1709,6 +1812,7 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest, workload:
             certificate: Some(format!("{base}/cert/{existing_id}")),
             created_at: now_ts(),
             workload: workload.to_string(),
+            family: crate::ca::Family::Edge.as_str().to_string(),
         };
         let authz = AuthorizationRecord {
             id: authz_id.clone(),
@@ -1855,6 +1959,8 @@ async fn relay_new_order(state: &Arc<AppState>, req: &NewOrderRequest, workload:
         certificate: None,
         created_at: now_ts(),
         workload: workload.to_string(),
+        // Upstream-relayed order: the edge plane (browser-reached).
+        family: crate::ca::Family::Edge.as_str().to_string(),
     };
 
     // Store order with the relay state (is_proxy drives finalize routing).
@@ -1969,6 +2075,7 @@ async fn relay_finalize_order(
             certificate: Some(format!("{}/acme/cert/{}", state.issuer, cert_id_str)),
             created_at: order.created_at,
             workload: order.workload.clone(),
+            family: crate::ca::Family::Edge.as_str().to_string(),
         };
         let order_path = state.config.orders_dir().join(format!("{}.json", order.id));
         std::fs::write(
@@ -2070,6 +2177,7 @@ async fn relay_finalize_order(
     let meta = serde_json::json!({
         "domain": domain,
         "pq_mode": sentin8::config::pq_mode(),
+        "family": crate::ca::Family::Edge.as_str(),
         "issued_at": now_ts(),
         // an upstream leaf's REAL validity, not the local
         // `leaf_cert_days` window. Public CAs are shortening lifetimes; a
@@ -2104,6 +2212,7 @@ async fn relay_finalize_order(
         certificate: Some(format!("{}/acme/cert/{cert_id}", state.issuer)),
         created_at: order.created_at,
         workload: order.workload.clone(),
+        family: crate::ca::Family::Edge.as_str().to_string(),
     };
     let order_path = state.config.orders_dir().join(format!("{order_id}.json"));
     let order_with_upstream = serde_json::json!({
@@ -2321,17 +2430,21 @@ pub async fn sweep(state: &AppState) -> usize {
                 continue;
             }
             let san_names = vec![domain.clone()];
-            let (cert_pem, key_pem) =
-                match state
-                    .ca
-                    .sign_leaf(&domain, &san_names, state.config.leaf_cert_days)
-                {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::warn!(error = %e, domain = %domain, "acme: renewal sign failed");
-                        continue;
-                    }
-                };
+            // Re-derived at renewal (DESIGN §4.1d): the plane decides the
+            // family, so a leaf always renews into the chain its hostnames
+            // belong to.
+            let family = family_for(state, &domain).await;
+            let (cert_pem, key_pem) = match state.family_ca(family).sign_leaf(
+                &domain,
+                &san_names,
+                state.config.leaf_cert_days,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(error = %e, domain = %domain, "acme: renewal sign failed");
+                    continue;
+                }
+            };
             let new_id = Uuid::new_v4().to_string();
             let new_dir = state.config.cert_dir(&new_id);
             std::fs::create_dir_all(&new_dir).ok();
@@ -2340,6 +2453,7 @@ pub async fn sweep(state: &AppState) -> usize {
             let meta = serde_json::json!({
                 "domain": domain,
                 "pq_mode": sentin8::config::pq_mode(),
+                "family": family.as_str(),
                 "issued_at": now_ts(),
                 "expires_at": now_ts() + state.config.leaf_cert_days * 86400,
                 "serial": new_id,

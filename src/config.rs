@@ -228,6 +228,42 @@ impl AcmeConfig {
         }
     }
 
+    /// The base data directory, with any trailing mode segment stripped.
+    ///
+    /// The active-mode config's `data_dir` is `{base}/{pq_mode}`; the two
+    /// certificate families own sibling stores under the same base
+    /// (`{base}/exclusive` for the PQ chain, `{base}/classical` for the edge
+    /// chain - DESIGN §4.1d). A config built by hand (tests) whose directory
+    /// does not end in a mode word is its own base.
+    pub fn base_data_dir(&self) -> PathBuf {
+        match self.data_dir.file_name().and_then(|s| s.to_str()) {
+            Some("classical") | Some("hybrid") | Some("exclusive") => self
+                .data_dir
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| self.data_dir.clone()),
+            _ => self.data_dir.clone(),
+        }
+    }
+
+    /// A copy of this config scoped to a NAMED CA store directory
+    /// (`{base}/{mode}`) - the per-family store the family dispatch ensures
+    /// under. Rejects an unknown mode word: a typo must fail loudly, never
+    /// silently mint into a wrongly named directory.
+    pub fn for_store_mode(&self, mode: &str) -> Result<Self, String> {
+        match mode {
+            "classical" | "hybrid" | "exclusive" => {}
+            other => {
+                return Err(format!(
+                    "unknown PQ mode '{other}' (expected classical, hybrid, or exclusive)"
+                ))
+            }
+        }
+        let mut scoped = self.clone();
+        scoped.data_dir = self.base_data_dir().join(mode);
+        Ok(scoped)
+    }
+
     /// Directory holding the CA hierarchy material.
     pub fn ca_dir(&self) -> PathBuf {
         self.data_dir.join("ca")
