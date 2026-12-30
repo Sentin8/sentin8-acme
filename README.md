@@ -150,11 +150,11 @@ graph TD
   (`ca_subject_common_names()`): `CN=Sentin8 {Mode} Root CA` for
   the root (no OU, per the CABF root profile) and
   `CN=Sentin8 {Mode} Intermediate CA, OU=Sentin8:ACME` for the
-  intermediate - one name per PQ mode, shared by the classical and PQ
-  mint paths.
-- **`AppState`** - config, CA hierarchy, issuer base URL, in-memory nonce
-  store (`RwLock<HashMap>`), DB pool, Shield engine, and the shared
-  Shield policy-admin state.
+  intermediate - one name per CA family (`pq` / `edge`), shared by the
+  classical and PQ mint paths.
+- **`AppState`** - config, CA family pair (`edge` + `pq`), issuer base
+  URL, in-memory nonce store (`RwLock<HashMap>`), DB pool, Shield engine,
+  and the shared Shield policy-admin state.
 - **`OrderRecord` / `AuthorizationRecord` / `ChallengeRecord` /
   `AccountRecord`** - the RFC 8555 protocol objects, persisted as JSON
   files in the data directory.
@@ -176,11 +176,17 @@ graph TD
   TLS-only `pg_hba.conf`/`pg_ident.conf` seeds (group DESIGN.md §3.1,
   §3.2). `make infra-tls` runs this mode before `make infra-up`: the
   TLS-only data planes cannot boot without their server leaves, and the
-  operator identities must exist before the first enroll. The mint is
-  family-aware under `classical` the leafs mint through the
-  ECDSA chain, under `hybrid`/`exclusive` through the PQ chain
-  (`ensure_ca_family` dispatches), and a still-valid leaf of the wrong
-  signature family is re-minted, never reused.
+  operator identities must exist before the first enroll. The infra plane
+  is internal, so it mints from the `pq` family **always** - independent of
+  `SENTIN8_TLS_PQ_MODE` - and a still-valid leaf of the wrong signature
+  family is re-minted, never reused (DESIGN.md §4.1d).
+- **Two families, one per plane (`pq` / `edge`).** Internal identities
+  (service hostnames, workload mTLS pairs, infra pairs, ACME's own `-tls`
+  pair) are always ML-DSA-65-signed (PQ family); browser-reached names and
+  the upstream relay are ECDSA (edge family), because Chromium on this
+  build cannot verify an ML-DSA chain. Both hierarchies are always ensured
+  and both roots are published in the platform CA bundle
+  (`family_for` is the single dispatch, DESIGN.md §4.1d).
 - **Offline CA mint (`--ensure-ca`).** The binary also serves
   as the operator's CA-plane CLI: `make ca-tls` (or
   `sentin8-acme --ensure-ca --modes=classical,hybrid,exclusive`)

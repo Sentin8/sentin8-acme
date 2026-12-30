@@ -142,25 +142,22 @@ flowchart TD
 ```
 
 - `--ensure-ca [--modes=a,b,c]` ensures the CA hierarchy (root +
-  intermediate) per requested mode - default is the ACTIVE mode, and the
-  full set (`classical,hybrid,exclusive`) pre-stages every family. Safe to
-  name multiple modes because CA material is per-mode directory scoped
-   one mode's ensure never touches another's store.
+  intermediate) per requested mode directory - default is the ACTIVE
+  mode, and the full set (`classical,hybrid,exclusive`) pre-stages every
+  directory. Safe to name multiple modes because CA material is per-mode
+  directory scoped - one ensure never touches another's store.
 - `--ensure-infra-tls` stays ACTIVE-MODE ONLY: the infra leafs are
   singletons at fixed paths (`{secrets}/infra-tls/*.crt`), so minting
   them for two families would overwrite each other; the material must
-  match the running posture. It is family-aware under
-  `classical` the leafs mint through the ECDSA `CaHierarchy`, under
-  `hybrid`/`exclusive` through the PQ `PqCaHierarchy` - the CA chain copy
-  (`{secrets}/acme-ca/root-ca.crt` = root + intermediate) is republished
-  from the ACTIVE family on every run so verifiers always hold the chain
-  that actually signed the leafs.
+  match the running posture. The infra plane is internal, so it mints
+  from the `pq` family ALWAYS (§4.1d) - never from the transport mode -
+  and the CA chain copy (`{secrets}/acme-ca/root-ca.crt`, a concatenation
+  of the PQ chain and the edge chain) is republished on every run so a
+  verifier always holds the chain that signed the leaf.
 - **Leaf reuse is family-checked**: a still-valid leaf of the WRONG
   signature family is re-minted, never reused - the reuse predicate checks
   the leaf's signature-algorithm family (ECDSA vs ML-DSA) in addition to
-  expiry and SAN coverage, so a posture flip (`SENTIN8_TLS_PQ_MODE`
-  change) re-mints the infra plane instead of serving leafs the trust
-  store cannot chain.
+  expiry and SAN coverage.
 - `SENTIN8_ACME_DATA_DIR` (operator `.env`) is the ONLY data-dir source
   for both modes - no CLI override exists; the tree's `.env` is the single
   operator truth (the same rationale as the appliance hand-off contract).
@@ -196,9 +193,14 @@ flowchart LR
 **All three families, or one by name.** `install` with no argument
 publishes `classical`, `hybrid`, and `exclusive`; `install classical`
 publishes one. The three are entirely different authorities with
-mode-namespaced subjects (`Sentin8 {Classical|Hybrid|Exclusive}
+family-namespaced subjects (`Sentin8 {Classical|Hybrid|Exclusive}
 Root CA`), so installing all of them is not redundant - it is what lets a
-posture flip work without a re-install.
+posture flip work without a re-install. Under the two-family split
+(§4.1d) the `classical` store is the `edge` family and the `exclusive`
+store is the `pq` family; the published bundle
+(`{secrets}/acme-ca/root-ca.crt`) concatenates the PQ chain and the edge
+chain, so any verifier that trusts the bundle chains a leaf of either
+family.
 
 **Every anchor filename carries its family.** This is the load-bearing
 detail. An unnamespaced `sentin8-root-ca.crt` gives no way to tell a
@@ -342,67 +344,66 @@ divergence is structurally impossible.
 | `upstream/{env}/account.json` | upstream ACME account key + kid (ES256), one directory per issuer environment | 0600 |
 | `{run_dir}/bootstrap-enrollment.json.enc` (captain-owned) | sealed enrollment claim | AES-256-GCM sealed, 0600 |
 
-**CA families per mode**: the `classical` mode mints the ECDSA
-P-256 chain via `rcgen` (the exact chain dev runs today). The PQ families
-(`hybrid`, `exclusive`) mint a **post-quantum signature chain**: an
+**Two certificate families, one per plane** (§4.1d): the `edge` family
+mints the ECDSA P-256 chain via `rcgen` (the browser-verifiable chain);
+the `pq` family mints a **post-quantum signature chain**: an
 SLH-DSA-SHA2-128s root and ML-DSA-65 intermediate + leaves, built by the
 in-repo X.509 builder (`x509-cert` + `ml-dsa`/`slh-dsa`; `rcgen` cannot
-carry PQ signature algorithms). Served TLS in these modes carries
-ML-DSA-65 handshake signatures through `sentin8-tls`'s custom
-`SigningKey`/`KeyProvider` (rustls 0.23 accepts the ML_DSA_65 scheme on
-TLS 1.3 suites) and verifies through the platform's PQ verification
-algorithms (the memory-safe ML-DSA/SLH-DSA
-`SignatureVerificationAlgorithm` impls in `sentin8-tls`).
+carry PQ signature algorithms). Served TLS carries ML-DSA-65 handshake
+signatures through `sentin8-tls`'s custom `SigningKey`/`KeyProvider`
+(rustls 0.23 accepts the ML_DSA_65 scheme on TLS 1.3 suites) and
+verifies through the platform's PQ verification algorithms (the
+memory-safe ML-DSA/SLH-DSA `SignatureVerificationAlgorithm` impls in
+`sentin8-tls`).
 
-**The infra plane mints through the ACTIVE mode's family**:
-the PostgreSQL/Valkey server leafs and every infra client pair mint
-through the active PQ mode's CA family - `classical` → ECDSA, `hybrid`/
-`exclusive` → the PQ chain (SLH-DSA root, ML-DSA intermediate). The
-sqlx transport that presents these keys is native-tls (system OpenSSL
-3.5.x): OpenSSL parses ML-DSA-65 private keys and verifies ML-DSA
-chains (verified live), so the native client plane serves the exclusive
-posture on the data-plane links. Every non-sqlx TLS surface
+**The family is selected by the plane, not by the transport mode**
+(§4.1d): every internal leaf (service-to-service hostnames, workload
+mTLS pairs, the PostgreSQL/Valkey server and client pairs, ACME's own
+`-tls` pair) is `pq`; an external (browser-reached) leaf is `edge`. The
+transport posture `SENTIN8_TLS_PQ_MODE` decides only the key-exchange
+groups and TLS versions of a listener and never selects a CA family.
+The sqlx transport that presents the infra keys is native-tls (system
+OpenSSL 3.5.x): OpenSSL parses ML-DSA-65 private keys and verifies
+ML-DSA chains (verified live), so the native client plane serves the PQ
+family on the data-plane links. Every non-sqlx TLS surface
 (sentin8-tls service plane, reqwest, valkey-glide) runs the platform's
 native memory-safe PQ provider (`install_platform_provider`). The infra
 containers themselves are PQ-capable (the trixie PostgreSQL image and
 the alpine Valkey image ship OpenSSL 3.5.x, verified to build, verify,
 and handshakes ML-DSA-65/SLH-DSA certs with X25519MLKEM768) - the
-server and client halves of every infra link share one crypto stack
-under the exclusive posture. The service→service plane
-(sentin8-tls terminated, Graviola + verification) carries
-the exclusive posture; the browser edge stays classical until
-Chromium's ML-DSA chain verification is confirmed on
-this tree's build.
+server and client halves of every infra link share one crypto stack.
+The browser edge stays on `edge` until Chromium can verify the PQ chain.
 
-**The family dispatch is one function (`ensure_ca_family`)**: every
-mint-or-load site (service boot, `--ensure-ca`, `--ensure-infra-tls`,
-the client-cert endpoint, the renewal sweep) resolves the ACTIVE mode's
-family through it - `classical` → the ECDSA `CaHierarchy`, `hybrid`/
-`exclusive` → the PQ `PqCaHierarchy` - never by ad-hoc mode checks. The
-RUNTIME serves the resolved family: `AppState.ca` holds the `CaFamily`
-itself (the boot ensure returns it), and the runtime mint/serve sites
-(`acme.rs` order issue + the renewal sweep) call the family's
-`sign_leaf`/`sign_client_leaf`, which delegate to the classical or PQ
-hierarchy by the same dispatch - an exclusive-mode acme instance mints
-and serves ML-DSA leafs end to end. PQ
-end-entity leafs mint through the CABF **Subscriber** profile
-(`BasicConstraints ca:false`, `DigitalSignature`, EKU `serverAuth` +
-`ClientAuth`) - never the `Subordinate` CA profile: an end-entity
-certificate that can sign other certificates is a defect, not a
-convenience (`sign_leaf` covers server leafs, `sign_client_leaf` the
-mTLS workload pairs).
+**The family dispatch is one function (`family_for`)**: every mint site
+resolves its family through it - the order path from the identifier's
+classified exposure (§4.1b), every identity-material mint (workload
+pairs, infra plane, ACME's own `-tls` pair) to `pq` unconditionally -
+never by ad-hoc mode checks. The RUNTIME serves both families:
+`AppState.ca` holds the pair (`edge` + `pq`, each ensured under its own
+family directory), and every mint/serve site calls the family's
+`sign_leaf`/`sign_client_leaf`. PQ end-entity leafs mint through the
+CABF **Subscriber** profile (`BasicConstraints ca:false`,
+`DigitalSignature`, EKU `serverAuth` + `ClientAuth`) - never the
+`Subordinate` CA profile: an end-entity certificate that can sign other
+certificates is a defect, not a convenience (`sign_leaf` covers server
+leafs, `sign_client_leaf` the mTLS workload pairs).
 
-**CA subject names per mode**: every CA certificate's subject is
-namespaced by the mode it was minted under, and the intermediate carries
-the issuing service as its Organizational Unit. The two chains share one
-naming helper (`ca_subject_common_names` in `src/ca.rs`), so a mode's
-classical and PQ material can never drift apart:
+**CA subject names per family**: every CA certificate's subject is
+namespaced by the family it was minted under, and the intermediate
+carries the issuing service as its Organizational Unit. The two families
+keep the existing CA-store directories and subject words, so the trust
+anchors already installed in OS/NSS stay valid:
 
-| Mode | Root subject | Intermediate subject |
-|------|-------------|----------------------|
-| `exclusive` | `CN=Sentin8 Exclusive Root CA, O=Sentin8, C=CA` | `CN=Sentin8 Exclusive Intermediate CA, OU=Sentin8:ACME, O=Sentin8, C=CA` |
-| `hybrid` | `CN=Sentin8 Hybrid Root CA, O=Sentin8, C=CA` | `CN=Sentin8 Hybrid Intermediate CA, OU=Sentin8:ACME, O=Sentin8, C=CA` |
-| `classical` | `CN=Sentin8 Classical Root CA, O=Sentin8, C=CA` | `CN=Sentin8 Classical Intermediate CA, OU=Sentin8:ACME, O=Sentin8, C=CA` |
+| Family | Store dir | Root subject | Intermediate subject |
+|------|----------|-------------|----------------------|
+| `edge` | `{acme_data_dir}/classical/` | `CN=Sentin8 Classical Root CA, O=Sentin8, C=CA` | `CN=Sentin8 Classical Intermediate CA, OU=Sentin8:ACME, O=Sentin8, C=CA` |
+| `pq` | `{acme_data_dir}/exclusive/` | `CN=Sentin8 Exclusive Root CA, O=Sentin8, C=CA` | `CN=Sentin8 Exclusive Intermediate CA, OU=Sentin8:ACME, O=Sentin8, C=CA` |
+
+The mapping is one rule (`family_for`): the `edge` family is the ECDSA
+hierarchy (store dir `classical`), the `pq` family the SLH-DSA/ML-DSA
+hierarchy (store dir `exclusive`). A third `hybrid` store dir exists for
+the `SENTIN8_TLS_PQ_MODE=hybrid` transport profile only and is not a
+family - the transport mode no longer selects a family (§4.1d).
 
 Three rules govern the subjects:
 
@@ -415,18 +416,17 @@ Three rules govern the subjects:
   authority, while the root stays minimal per the profile.
 - **The country is Canada (`C=CA`, ISO 3166-1)** on every CA subject,
   root and intermediate alike - one uniform nationality across both
-  chains and all three modes.
-- **The mode word is the CA's display identity.** Each mode gets its
-  own hierarchy (own keys, own directory); each hierarchy gets its own
-  name so trust-store listings, browser chain viewers, and
+  chains.
+- **The family word is the CA's display identity.** Each family gets
+  its own hierarchy (own keys, own directory); each hierarchy gets its
+  own name so trust-store listings, browser chain viewers, and
   forensic timelines never show two distinct CA certificates under one
   subject.
 - **The CN is derived at mint time, never stored** -
-  `ca_subject_common_names()` reads `SENTIN8_TLS_PQ_MODE` through
-  `sentin8::config::pq_mode()` (the same knob that scopes the data dir),
-  so a hierarchy minted under a mode is named for that mode by
-  construction. On load the issuer DN is parsed from the stored cert
-  (the on-disk subject is the truth, never the env).
+  `ca_subject_common_names_for(config, family)` derives the subject from
+  the family's store directory, so a hierarchy minted under a family is
+  named for that family by construction. On load the issuer DN is parsed
+  from the stored cert (the on-disk subject is the truth, never the env).
 
 The leaf-signing paths stay DN-faithful to the on-disk issuer. The PQ
 chain clones the issuer DN from the parsed on-disk intermediate cert
@@ -434,12 +434,12 @@ chain clones the issuer DN from the parsed on-disk intermediate cert
 reconstruction is built from the on-disk cert's subject DN
 (`reconstruct_ca_cert_from_pem` parses the stored PEM and mirrors every
 attribute in order) - the reconstruction never re-derives the DN from
-the env, so a hierarchy minted under one mode keeps its subject when the
-active mode later changes (the on-disk cert is the truth; the per-mode
-directory boundary keeps fresh mints aligned with the active mode).
-Existing hierarchies are never renamed on load - a mode directory minted
-under an earlier name keeps that name until the operator wipes the data
-dir (fresh mint takes the new name).
+the env, so a hierarchy minted under one family keeps its subject (the
+on-disk cert is the truth; the per-family directory boundary keeps fresh
+mints aligned with the family). Existing hierarchies are never renamed
+on load - a family directory minted under an earlier name keeps that
+name until the operator wipes the data dir (fresh mint takes the new
+name).
 
 **Owned table - `acme.outbox`** (the service's ONLY table; FORCE-RLS'd on
 `env_id`, drained by the local post-commit relay): `id` PK, `env_id`,
@@ -990,6 +990,89 @@ issuer gets the platform CA, not a public-CA dependency.
 | `conformance-acme-internal` (DEFAULT) | platform CA for everything; no upstream client is built |
 | `conformance-acme-upstream` | upstream for enrolled `external` names, platform CA otherwise |
 
+### 4.1d The certificate family is per-plane - internal leaves are always PQ
+
+The platform has two certificate families and both are always minted:
+
+| Family | Chain | Who it serves |
+|---|---|---|
+| `pq` | SLH-DSA-SHA2-128s root / ML-DSA-65 intermediate + leaves | every internal identity: service hostnames, workload mTLS pairs, ACME's own `-tls` pair, the infra plane (PostgreSQL, Valkey, operator/admin pairs) |
+| `edge` | ECDSA P-256 | every browser-reached name (`internal` and `external` exposure); the upstream relay still signs `external` names |
+
+**Why the split exists.** The single `SENTIN8_TLS_PQ_MODE` knob drove
+three independent decisions at once - key exchange, CA signature family,
+and JWT signing - so a `classical` fleet (needed because Chromium on
+this build rejects an ML-DSA chain with `ERR_CERT_AUTHORITY_INVALID`,
+verified live against a pre-staged exclusive CA) also forced every
+internal leaf onto ECDSA. A quantum-safe internal plane and a
+browser-reachable edge are different requirements and must not share a
+selector.
+
+**The selection rule.** The order path classifies each identifier's
+effective exposure (`Exposure::effective`, §4.1b) and selects the family
+from it:
+
+```
+effective_exposure(identifier) == Internal  ->  pq     (platform CA, ML-DSA)
+effective_exposure(identifier) == External  ->  edge   (upstream relay, or the
+                                                        browser-verifiable
+                                                        platform chain when
+                                                        FORCE_INTERNAL)
+```
+
+Every identity-material mint - workload pairs, the infra plane, ACME's
+own `-tls` pair, the conformance-suite ingress leaf - is `pq`
+unconditionally: it never has a browser peer, so it never needs the
+edge family.
+
+**Why the edge stays on `edge` for an internal-exposure browser name.**
+`dash.ops.sys.{root}` and the tenant `auth`/`bff` hostnames are
+`internal`-exposure today (the platform plane is never made public per
+§4.1b) yet an operator's browser visits them. The browser is the only
+client that cannot verify the PQ chain on this build, so a name with a
+browser peer must be `edge` regardless of exposure. The family selector
+therefore asks "does this name have an unmanaged browser peer", which in
+the current declaration model is the effective exposure OR the
+platform-plane browser set (`{dash,auth,bff,web,app}.ops.sys.{root}` plus
+tenant `auth`/`bff`/app hostnames). The exact predicate lives in one
+function (`acme::family_for`) so the signer and the TLS resolver's leaf
+gate read the same answer.
+
+**Separate CA stores per family.** `{acme_data_dir}/pq/ca/` and
+`{acme_data_dir}/edge/ca/` each hold their own root, intermediate, and
+key. A leaf is stored under the family that signed it (`metadata.family`
++ `metadata.pq_mode`); reuse-before-mint matches both. The two families
+never share a key, a subject, or a directory.
+
+**The infra plane mints `pq` always** - independent of
+`SENTIN8_TLS_PQ_MODE`. The PostgreSQL/Valkey server and client pairs,
+the operator/admin identities, and every workload pair chain to the PQ
+intermediate. The sqlx PostgreSQL transport is native-tls (OpenSSL 3.5.x,
+parses ML-DSA-65 private keys and verifies ML-DSA chains - verified
+live); `sentin8-tls`, reqwest, and valkey-glide run the platform's
+memory-safe PQ provider. The infra containers are PQ-capable (trixie
+PostgreSQL, alpine Valkey - OpenSSL 3.5.x), so both halves of every
+infra link share one crypto stack.
+
+**Trust anchors carry both roots.** The published platform CA bundle
+(`{secrets}/acme-ca/root-ca.crt`) concatenates the PQ root + intermediate
+and the edge root + intermediate, so any verifier that trusts the bundle
+verifies a leaf of either family. Multi-certificate PEM bundles are
+accepted everywhere the bundle is read: `reqwest` (`add_root_certificate`
+iterates every PEM block), `rustls::RootCertStore`
+(`sentin8-tls` acceptor), the vendored sqlx rustls path
+(`pem_slice_iter`), and valkey-glide (`tls_ca_cert` accepts repeated
+calls). `openssl`/native-tls consumers also parse the full bundle.
+
+**The transport mode is now only about transport.**
+`SENTIN8_TLS_PQ_MODE` selects key-exchange groups and TLS versions for a
+listener (`crypto.rs`). It no longer selects a CA family (§4.1d selects
+by plane) and no longer selects the JWT signing family (auth §9a.9a).
+A `classical` fleet therefore still serves PQ-signed internal leaves over
+TLS 1.2/1.3 classical key exchange - the leaf's signature family and the
+handshake's KEX family are independent, and the platform's provider
+verifies PQ-signed chains in every mode.
+
 ### 4.2 Upstream ACME relay
 
 External orders are fulfilled by a **real RFC 8555 client** running in
@@ -1457,15 +1540,29 @@ flowchart TD
     under. The leaf-signing issuer DN is always parsed from the on-disk
     CA cert - never re-derived from the env - so a leaf's issuer DN
     byte-matches the served intermediate under any later mode change.
-15. **One family dispatch for every mint site** - the active
-    mode's CA family resolves through `ensure_ca_family` alone; a mint
-    path that hardcodes a hierarchy type is a defect. PQ end-entity
-    leafs carry `BasicConstraints ca:false` (Subscriber profile) - an
-    end-entity cert that can sign other certs is a defect. Infra leaf
-    reuse checks the signature family: a wrong-family leaf is re-minted,
-    never served. The infra mint is active-mode only (leafs are
-    singletons); `--ensure-ca` may address every mode (CA stores are
-    per-mode scoped).
+15. **One family dispatch for every mint site** - the family resolves
+    through `family_for` alone: the order path from the identifier's
+    effective exposure (§4.1d), every identity-material mint to `pq`
+    unconditionally; a mint path that hardcodes a hierarchy type is a
+    defect. PQ end-entity leafs carry `BasicConstraints ca:false`
+    (Subscriber profile) - an end-entity cert that can sign other certs
+    is a defect. Infra leaf reuse checks the signature family: a
+    wrong-family leaf is re-minted, never served.
+17. **Every internal leaf is post-quantum, always.** The family is a
+    property of the PLANE, not of the transport mode: a service hostname,
+    a workload mTLS pair, an infra pair, or ACME's own `-tls` pair is
+    minted from the `pq` chain (SLH-DSA root / ML-DSA-65 intermediate +
+    leaves) in every `SENTIN8_TLS_PQ_MODE`, and no internal name is ever
+    served an `edge` (ECDSA) leaf. The browser-reached platform set
+    (`{dash,auth,bff,web,app}.ops.sys.{root}`, tenant `auth`/`bff`, app
+    instances) and every `external` name are `edge`, because Chromium on
+    this build cannot verify an ML-DSA chain (measured live:
+    `ERR_CERT_AUTHORITY_INVALID` with the exclusive root installed) - the
+    edge is a compatibility boundary, not a strength choice, and an
+    internal-only deployment with no browser peer gets PQ end to end.
+    Both CA hierarchies are always ensured and both roots are published in
+    the platform CA bundle, so a verifier that trusts the bundle chains a
+    leaf of either family.
 16. **Public trust is declared, never inferred** - an
     order relays upstream only when the identifier matches an `external`
     entry in the `tls:exposure` map (§4.1b); every other name is signed
@@ -1481,7 +1578,7 @@ flowchart TD
 
 | Layer | Coverage | Not covered (by design) |
 |-------|----------|------------------------|
-| Unit/integration (`tests/integration.rs`) | CA generation + reload stability, leaf signing, CA subject naming per PQ mode (CN carries the mode word, intermediate carries `OU=Sentin8:ACME`, root carries no OU -; both chains), load-path DN fidelity (a minted subject survives a later mode flip - leaf issuer DN byte-matches the served intermediate), CA family dispatch (`ensure_ca_family` routes per active mode; PQ leafs are end-entity `ca:false` with the right EKU; wrong-family infra leafs are re-minted), exposure-map classification (builtin local forms; exact hostname vs `*.` zone, most-specific wins; unknown ⇒ internal), DNS-01 shape routing (wildcard ⇒ dns-01, the TXT record-name derivation, the fail-closed partial-provider predicate), finalize's authz-valid enforcement, relayed-cert metadata carries the ordering `workload` + provenance stamp, the ordering workload downloads the combined PEM and another workload is refused, a second relayed finalize reuses the cached upstream leaf (no new mint), challenge-token serving route, upstream JWS envelope shape + RFC 7638 thumbprint, upstream relay against a mock RFC 8555 server (JWS validation, badNonce replay, cert download + caching; the dns-01 variant drives a mock provider API end to end - TXT publish at newOrder, no http-01 token captured, TXT cleared at forget_token, fail-closed reject without a provider), admin-UI certificate listing + revocation metadata, proxy-mode detection, settings rendering, mint-shed state machine (budget → full → refused → drained; constants pinned) | Live Let's Encrypt flows (external network), live DNS-provider flows (external network), the proxy's:80 listener wiring (proxy repo's tests) |
+| Unit/integration (`tests/integration.rs`) | CA generation + reload stability, leaf signing, CA subject naming per family (CN carries the family word, intermediate carries `OU=Sentin8:ACME`, root carries no OU -; both chains), load-path DN fidelity (a minted subject survives a later flip - leaf issuer DN byte-matches the served intermediate), CA family dispatch (`family_for` routes the order path by effective exposure and every identity-material mint to `pq` unconditionally; PQ leafs are end-entity `ca:false` with the right EKU; wrong-family infra leafs are re-minted), exposure-map classification (builtin local forms; exact hostname vs `*.` zone, most-specific wins; unknown ⇒ internal), DNS-01 shape routing (wildcard ⇒ dns-01, the TXT record-name derivation, the fail-closed partial-provider predicate), finalize's authz-valid enforcement, relayed-cert metadata carries the ordering `workload` + provenance stamp, the ordering workload downloads the combined PEM and another workload is refused, a second relayed finalize reuses the cached upstream leaf (no new mint), challenge-token serving route, upstream JWS envelope shape + RFC 7638 thumbprint, upstream relay against a mock RFC 8555 server (JWS validation, badNonce replay, cert download + caching; the dns-01 variant drives a mock provider API end to end - TXT publish at newOrder, no http-01 token captured, TXT cleared at forget_token, fail-closed reject without a provider), admin-UI certificate listing + revocation metadata, proxy-mode detection, settings rendering, mint-shed state machine (budget → full → refused → drained; constants pinned) | Live Let's Encrypt flows (external network), live DNS-provider flows (external network), the proxy's:80 listener wiring (proxy repo's tests) |
 | E2E (`e2e-ts`) | TLS-terminated flows through proxy, SDUI admin round-trip | Upstream public-ACME provider (external network) |
 
 Test pyramid: unit (CA hierarchy, domain classification) → integration
