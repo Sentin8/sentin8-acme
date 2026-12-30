@@ -835,6 +835,15 @@ cannot leak an order outward. This is the deliberate, auditable escape
 hatch - the inverse of fail-open, and the one switch that turns the whole
 exposure mechanism off.
 
+The collapse is one rule, not a per-consumer check: `Exposure::effective`
+(`sentin8-workload-registry`, parse in `sentin8-config::acme_force_internal`)
+folds the override into the classification, and every component that
+answers "which CA signs this name" derives its answer through it - the
+order path here, the Sys owner answer (`GET /v1/resolve/hostname`), and
+the TLS resolver's leaf gate. A signer and a server that disagreed would
+mint a leaf and then refuse it; sharing the collapse makes the served
+leaf class and the minted leaf class the same answer by construction.
+
 | `SENTIN8_ACME_FORCE_INTERNAL` | `..._UPSTREAM_DIRECTORY_URL` | behaviour |
 |---|---|---|
 | `true` **← the default** | any | platform CA only; upstream client not built |

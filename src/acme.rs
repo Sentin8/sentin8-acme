@@ -180,16 +180,20 @@ pub async fn new_order(
     // the upstream CA, everything else is signed by the platform CA.
     // `SENTIN8_ACME_FORCE_INTERNAL` overrides the whole map, so an
     // air-gapped box can never emit a public order no matter what is
-    // published. The decision is a per-order value stored on the record;
-    // finalize re-derives it (defense in depth).
+    // published. The collapse is `Exposure::effective`, shared with the
+    // Sys owner answer and the TLS leaf gate, so the signer and the server
+    // cannot disagree. The decision is a per-order value stored on the
+    // record; finalize re-derives it (defense in depth).
     let mut kinds = Vec::with_capacity(req.identifiers.len());
     for ident in &req.identifiers {
-        let exposure = if state.config.force_internal {
-            sentin8::auth::workload_registry::Exposure::Internal
-        } else if is_builtin_local(&ident.value) {
+        let exposure = if is_builtin_local(&ident.value) {
             sentin8::auth::workload_registry::Exposure::Internal
         } else {
-            state.exposure.classify(&ident.value).await
+            state
+                .exposure
+                .classify(&ident.value)
+                .await
+                .effective(state.config.force_internal)
         };
         kinds.push(exposure);
     }
@@ -473,10 +477,15 @@ pub async fn challenge_ready(
                         // Check if this is a local order (DESIGN §4.1) -
                         // local orders short-circuit; external orders carry
                         // the upstream's token in the bounded map and are
-                        // notified upstream.
-                        if (state.config.force_internal
-                            || is_builtin_local(&authz.identifier.value)
-                            || state.exposure.classify(&authz.identifier.value).await
+                        // notified upstream. The classification folds in
+                        // the force-internal override through the shared
+                        // `Exposure::effective`.
+                        if (is_builtin_local(&authz.identifier.value)
+                            || state
+                                .exposure
+                                .classify(&authz.identifier.value)
+                                .await
+                                .effective(state.config.force_internal)
                                 == sentin8::auth::workload_registry::Exposure::Internal)
                             && match state.upstream.as_ref() {
                                 // No upstream at all: nothing can be pending.
@@ -688,12 +697,16 @@ pub async fn finalize_order(
     // Re-derive the classification (stored decision re-checked at
     // finalize - DESIGN §4.1). Finalize only ever signs internal orders;
     // external ones are fulfilled by the upstream and reach us already
-    // signed.
+    // signed. The classification folds in the force-internal override
+    // through the shared `Exposure::effective`.
     let mut all_internal = true;
     for ident in &order.identifiers {
-        let internal = state.config.force_internal
-            || is_builtin_local(&ident.value)
-            || state.exposure.classify(&ident.value).await
+        let internal = is_builtin_local(&ident.value)
+            || state
+                .exposure
+                .classify(&ident.value)
+                .await
+                .effective(state.config.force_internal)
                 == sentin8::auth::workload_registry::Exposure::Internal;
         if !internal {
             all_internal = false;
