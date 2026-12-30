@@ -337,25 +337,26 @@ mod tests {
     }
 
     /// - the family dispatch routes by the ACTIVE mode: the
-    /// classical variant under `classical`, the PQ variant under
-    /// `exclusive`, and a PQ leaf is an END-ENTITY (Subscriber profile:
+    /// the edge family is the ECDSA variant, the PQ family the SLH-DSA /
+    /// ML-DSA chain, and a PQ leaf is an END-ENTITY (Subscriber profile:
     /// `BasicConstraints ca:false`) - never the Subordinate CA profile.
+    /// The family is selected by PLANE (`ensure_family`), never by the
+    /// transport mode (there is no classical transport mode any more).
     #[test]
-    fn ca_family_dispatches_per_mode_and_pq_leafs_are_end_entity() {
+    fn ca_family_dispatches_per_family_and_pq_leafs_are_end_entity() {
         install_provider();
         let _guard = pq_mode_lock();
 
-        // classical → the ECDSA family
-        std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
+        // edge → the ECDSA family
         let config = mk_config();
         config.init_dirs().unwrap();
-        match CaFamily::ensure(&config).unwrap() {
+        match CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge).unwrap() {
             CaFamily::Classical(_) => {}
-            CaFamily::Pq(_) => panic!("classical mode must dispatch to the ECDSA family"),
+            CaFamily::Pq(_) => panic!("edge family must dispatch to the ECDSA family"),
         }
         std::fs::remove_dir_all(&config.data_dir).ok();
 
-        // exclusive → the PQ family; the minted server leaf must be
+        // pq → the PQ family; the minted server leaf must be
         // ca:false with the ML-DSA-65 SPKI
         std::env::set_var("SENTIN8_TLS_PQ_MODE", "exclusive");
         let config = mk_config();
@@ -398,44 +399,40 @@ mod tests {
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
-    /// - the leaf reuse predicate is family-checked: a minted
-    /// leaf of one family fails the check after a posture flip, so the
+    /// the leaf reuse predicate is family-checked: a minted
+    /// leaf of one family fails the check for the other family, so the
     /// infra mint re-materializes instead of serving an unchainable leaf.
     #[test]
-    fn leaf_family_check_flips_with_mode() {
+    fn leaf_family_check_flips_with_family() {
         install_provider();
         let _guard = pq_mode_lock();
 
-        // Mint a classical leaf.
-        std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
+        // Mint an EDGE (ECDSA) leaf from the edge family store.
         let config = mk_config();
         config.init_dirs().unwrap();
         let dir = config.data_dir.join("leaf-probe");
         std::fs::create_dir_all(&dir).unwrap();
-        let (cert_pem, key_pem) = CaHierarchy::ensure(&config)
-            .unwrap()
-            .sign_leaf("probe", &["localhost".to_string()], 90)
-            .unwrap();
+        let (cert_pem, key_pem) =
+            CaFamily::ensure_family(&config, sentin8_acme_server::ca::Family::Edge)
+                .unwrap()
+                .sign_leaf("probe", &["localhost".to_string()], 90)
+                .unwrap();
         let cert_path = dir.join("probe.crt");
         std::fs::write(&cert_path, &cert_pem).unwrap();
         std::fs::write(dir.join("probe.key"), &key_pem).unwrap();
 
         assert!(
-            sentin8_acme_server::ca::leaf_matches_family(&cert_path),
-            "a classical leaf matches the classical family"
+            sentin8_acme_server::ca::leaf_matches_family_mode(&cert_path, "classical"),
+            "an edge leaf matches the edge (classical-store) family"
         );
-
-        // Flip to exclusive: the SAME leaf must now FAIL the family
-        // check (it is still valid - the family check alone forces the
-        // re-mint).
-        std::env::set_var("SENTIN8_TLS_PQ_MODE", "exclusive");
+        // The SAME leaf must fail the PQ family check (it is still valid -
+        // the family check alone forces the re-mint).
         assert!(
-            !sentin8_acme_server::ca::leaf_matches_family(&cert_path),
-            "a classical leaf must NOT match the PQ family (re-mint)"
+            !sentin8_acme_server::ca::leaf_matches_family_mode(&cert_path, "exclusive"),
+            "an edge leaf must NOT match the PQ family (re-mint)"
         );
 
         std::fs::remove_dir_all(&config.data_dir).ok();
-        std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
     /// - `ensure_ca` addresses every mode's store independently:
@@ -445,7 +442,7 @@ mod tests {
     fn ensure_ca_covers_all_modes_idempotently() {
         install_provider();
         let _guard = pq_mode_lock();
-        std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
+        std::env::set_var("SENTIN8_TLS_PQ_MODE", "exclusive");
         let config = mk_config();
         config.init_dirs().unwrap();
         // mk_config uses a THROWAWAY env var dir - the per-mode scoping

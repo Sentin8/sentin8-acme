@@ -143,8 +143,8 @@ flowchart TD
 
 - `--ensure-ca [--modes=a,b,c]` ensures the CA hierarchy (root +
   intermediate) per requested mode directory - default is the ACTIVE
-  mode, and the full set (`classical,hybrid,exclusive`) pre-stages every
-  directory. Safe to name multiple modes because CA material is per-mode
+  mode; `classical,hybrid,exclusive` pre-stages the three CA store
+  directories (the edge, the legacy pre-stage, and the PQ). Safe to name multiple modes because CA material is per-mode
   directory scoped - one ensure never touches another's store.
 - `--ensure-infra-tls` stays ACTIVE-MODE ONLY: the infra leafs are
   singletons at fixed paths (`{secrets}/infra-tls/*.crt`), so minting
@@ -326,7 +326,7 @@ erDiagram
 Filesystem layout under `$SENTIN8_ACME_DATA_DIR` - **per-PQ-mode subdirectory**
  the operator sets `SENTIN8_TLS_PQ_MODE` once in the shared `.env`
 (both planes source it); the acme data dir resolves as
-`{SENTIN8_ACME_DATA_DIR}/{pq_mode}/` (`classical`, `hybrid`, or `exclusive`)
+`{SENTIN8_ACME_DATA_DIR}/{mode}/` (`exclusive` for the PQ family, `classical` for the edge family)
 so every minted surface - CA hierarchy, accounts, orders, certificates -
 lives in the mode's own directory. A mode flip populates the other
 directory from scratch (a fresh CA per mode) and can never serve a leaf
@@ -1099,8 +1099,9 @@ plane's provider; the proxy's edge acceptor calls them with `TlsPlane::Edge`
 from the service identity (`sentin8_config::tls_plane_for_service` -
 `BROWSER_REACHED_SERVICES` = the same browser-reached set `family_for`
 uses, `sentin8:auth`/`bff`/`web`/`app`/`dash`). An explicit
-`SENTIN8_TLS_PQ_MODE` overrides both plane defaults (`classical` remains
-the operator's emergency rollback).
+`SENTIN8_TLS_PQ_MODE` overrides both plane defaults (`hybrid` or
+`exclusive`); there is no `classical` transport mode - ML-KEM is always
+offered and TLS is 1.3 only.
 
 ### 4.2 Upstream ACME relay
 

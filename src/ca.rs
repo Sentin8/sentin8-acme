@@ -165,15 +165,13 @@ impl CaFamily {
         }
     }
 
-    /// Resolve + ensure the ACTIVE mode's family (load-if-exists, else
-    /// mint). Kept for the offline `--ensure-ca` compatibility path and the
-    /// tests that pin a named mode; runtime mint sites call
-    /// [`Self::ensure_family`].
+    /// Resolve + ensure the transport posture's family (load-if-exists,
+    /// else mint) - the `pq` chain for both remaining transport modes
+    /// (`exclusive`/`hybrid`). There is no classical transport mode; the
+    /// `edge` (ECDSA) family is selected by plane through
+    /// [`Self::ensure_family`], not by the transport posture.
     pub fn ensure(config: &AcmeConfig) -> Result<Self, String> {
-        match sentin8::config::pq_mode().as_str() {
-            "classical" => Ok(Self::Classical(CaHierarchy::ensure(config)?)),
-            _ => Ok(Self::Pq(crate::pq_ca::PqCaHierarchy::ensure(config)?)),
-        }
+        Ok(Self::Pq(crate::pq_ca::PqCaHierarchy::ensure(config)?))
     }
 
     /// Ensure a NAMED mode's family - the `--ensure-ca` multi-mode path
